@@ -27,7 +27,9 @@ object SwfTransformations {
 
     fun patchStartupSyncAndBrush(raw: ByteArray): ByteArray = patchBrushHelper(patchStartupAndLocalSync(raw))
 
-    fun patchPaintMethods(raw: ByteArray): ByteArray = transformAbcBytes(raw) { sourceAbc ->
+    fun patchPaintMethods(raw: ByteArray): ByteArray = patchPaintMethods(raw, notifyLayerChanged = true)
+
+    private fun patchPaintMethods(raw: ByteArray, notifyLayerChanged: Boolean): ByteArray = transformAbcBytes(raw) { sourceAbc ->
         val owner = "com.adobe.ttpixel.editor.tool::TTPaintTool"
         sourceAbc.classes.single { sourceAbc.qualifiedName(it.nameIndex) == owner }
         val scopeTemplate = sourceAbc.methodBody(
@@ -113,7 +115,16 @@ object SwfTransformations {
             op(0xD0); op(0xD1); call(0x4E, finalizeName, 1)
             op(0xD0); operand(0x66, workingBitmapField); operand(0x66, transformProperty)
             operand(0x5D, colorTransformClass); call(0x4A, colorTransformClass, 0)
-            operand(0x61, colorTransformProperty); op(0x47)
+            operand(0x61, colorTransformProperty)
+            if (notifyLayerChanged) {
+                val modelProperty = publicQName(abc, "model")
+                val layerManagerProperty = publicQName(abc, "layerManager")
+                val currentLayerProperty = publicQName(abc, "currentLayer")
+                val bitmapDataDidChange = publicQName(abc, "bitmapDataDidChange")
+                op(0xD0); operand(0x66, modelProperty); operand(0x66, layerManagerProperty)
+                operand(0x66, currentLayerProperty); call(0x4F, bitmapDataDidChange, 0)
+            }
+            op(0x47)
         }.build()
         abc = abc.appendMethodBody(
             finalizeMethodIndex, 2, 2, scopeTemplate.initialScopeDepth, scopeTemplate.maxScopeDepth, finalizeCode,
@@ -185,7 +196,7 @@ object SwfTransformations {
     fun patchStartupSyncBrushAndPaint(raw: ByteArray): ByteArray {
         require(sha256(raw) == supportedTransformInputHash) { "Unsupported SWF transformation input" }
         val output = Swf.uncompressed(patchPaintTracking(
-            patchPaintMethods(patchBrushHelper(patchStartupAndLocalSync(raw))),
+            patchPaintMethods(patchBrushHelper(patchStartupAndLocalSync(raw)), notifyLayerChanged = false),
         ))
         require(sha256(output) == supportedTransformOutputHash) { "Unexpected SWF transformation output" }
         return output
