@@ -43,14 +43,3 @@ tasks.register<JavaExec>("transformSwf") {
         args(input.get(), output.get())
     }
 }
-
-tasks.register<JavaExec>("transformSwf177") {
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("dev.airtouch64.engine.Temp177MainKt")
-    val input = providers.gradleProperty("swfInput")
-    val output = providers.gradleProperty("swfOutput")
-    doFirst {
-        require(input.isPresent && output.isPresent) { "set -PswfInput and -PswfOutput" }
-        args(input.get(), output.get())
-    }
-}
