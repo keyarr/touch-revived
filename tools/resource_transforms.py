@@ -3,9 +3,13 @@ import html
 import re
 from shader_blocks import SHADER_MAIN
 
-CATALOG_ENTRY = re.compile(r"assets/resource/application/(de|en|es|fr|it|ja|pt|ru)/application\.zstrings$")
-ABOUT_ENTRY = "assets/resource/application/gallery/ttgallerysettingsdetailpanelmodule.cabmod"
+CATALOG_ENTRY = re.compile(r"assets/resource/application/(de|en|es|fr|it|ja|ko|pt|ru|zh-CN|zh-TW)/application\.zstrings$")
+ABOUT_ENTRIES = {
+    "assets/resource/application/gallery/ttgallerysettingsdetailpanelmodule.cabmod",
+    "assets/resource/application/gallery/ttgallerysettingspanelmodule.cabmod",
+}
 SHADER_DIR = "assets/resource/application/filters/"
+VALID_OPERATIONS = {"resource-v1", "resource-v2"}
 FACEBOOK = '"$$$/private/GoURL/FacebookPage=https://github.com/keyarr/air-touch-64"\n'
 
 
@@ -92,12 +96,54 @@ def _about(data: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def _shader(entry: str, data: bytes) -> bytes:
+def _normalize_shader_header(name: str, text: str) -> str:
+    start = text.find("<filter")
+    end = text.find("</filter>")
+    if start < 0 or end < start:
+        return text
+    end += len("</filter>")
+    header = text[start:end]
+    if name == "comic.fs":
+        header = header.replace('label="Posterize"', 'label="$$$/Shader/Comic=Comic"', 1)
+        header = header.replace('varname="threshold" label="Colors"', 'varname="threshold" label="$$$/Shader/Colors=Colors"', 1)
+        header = header.replace('varname="edgeStrength" label="Edge Strength"', 'varname="edgeStrength" label="$$$/Shader/Intensity=Intensity"', 1)
+        header = header.replace('varname="edgeLevel" label="Edge Level"', 'varname="edgeLevel" label="$$$/Shader/Edges=Edges"', 1)
+    elif name == "posterize.fs":
+        header = header.replace('label="Posterize"', 'label="$$$/Shader/Posterize=Posterize"', 1)
+        header = header.replace('varname="numColors" label="Colors"', 'varname="numColors" label="$$$/Shader/Colors=Colors"', 1)
+    elif name == "replacecolor.fs":
+        header = header.replace('label="Replace Color"', 'label="$$$/Shader/Replace Color=Replace Color"', 1)
+        header = header.replace('varname="sampleColor" label="Sample Color"', 'varname="sampleColor" label="$$$/Shader/Sample=Sample"', 1)
+        header = header.replace('varname="replaceColor" label="Sample Color"', 'varname="replaceColor" label="$$$/Shader/Replace=Replace"', 1)
+        header = header.replace('varname="threshold" label="Threshold"', 'varname="threshold" label="$$$/Shader/Threshold=Threshold"', 1)
+        header = header.replace('varname="intensity" label="Amount"', 'varname="intensity" label="$$$/Shader/Amount=Amount"', 1)
+    elif name == "threshold.fs":
+        header = header.replace("\r</filter>", "\n</filter>")
+        header = header.replace('<filter id="thresholdShader" label="Threshold"', '<filter id="thresholdShader" label="$$$/Shader/Threshold=Threshold"', 1)
+        header = header.replace('varname="color1" label="Color 1"', 'varname="color1" label="$$$/Shader/Fore Color=Fore Color"', 1)
+        header = header.replace('varname="color2" label="Color 2"', 'varname="color2" label="$$$/Shader/Back Color=Back Color"', 1)
+        header = header.replace('varname="threshold" label="Threshold"', 'varname="threshold" label="$$$/Shader/Threshold=Threshold"', 1)
+        header = header.replace('varname="smoothness" label="Smoothness"', 'varname="smoothness" label="$$$/Shader/Smoothness=Smoothness"', 1)
+        header = re.sub(
+            r'([ \t]*<var\b[^>]*\bvarname="color1"[^>]*/>\n)'
+            r'([ \t]*<var\b[^>]*\bvarname="color2"[^>]*/>\n)'
+            r'([ \t]*<var\b[^>]*\bvarname="threshold"[^>]*/>\n)'
+            r'([ \t]*<var\b[^>]*\bvarname="smoothness"[^>]*/>\n)',
+            r"\3\4\1\2",
+            header,
+            count=1,
+        )
+    return text[:start] + header + text[end:]
+
+
+def _shader(entry: str, data: bytes, operation: str = "resource-v1") -> bytes:
     name = entry.removeprefix(SHADER_DIR)
     text = data.decode("utf-8")
     if text.count("void main()") != 1:
         raise ValueError(f"{entry}: expected one main function")
     text = text.replace("/*$$$ \n", "/*$$$\n", 1)
+    if operation == "resource-v2":
+        text = _normalize_shader_header(name, text)
     if name == "posterize.fs":
         text = text.replace('min="1" max="32"', 'min="2" max="32"', 1)
         text = re.sub(r"uniform vec4 color1;\nuniform vec4 color2;\n\n", "", text, count=1)
@@ -143,12 +189,14 @@ def _shader(entry: str, data: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def apply(entry: str, data: bytes) -> bytes:
+def apply(entry: str, data: bytes, operation: str = "resource-v1") -> bytes:
+    if operation not in VALID_OPERATIONS:
+        raise ValueError(f"unsupported resource operation: {operation}")
     match = CATALOG_ENTRY.fullmatch(entry)
     if match:
         return _catalog(data, match.group(1))
-    if entry == ABOUT_ENTRY:
+    if entry in ABOUT_ENTRIES:
         return _about(data)
     if entry.startswith(SHADER_DIR):
-        return _shader(entry, data)
+        return _shader(entry, data, operation)
     raise ValueError(f"unsupported resource transformation: {entry}")

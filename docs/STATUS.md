@@ -28,9 +28,10 @@ The signing key is stored in the app's private files and is removed when the app
 
 - `app/`: Compose UI, bundle and APK import, install handoff and on-device orchestration.
 - `engine/`: Kotlin patch engine shared by Android and the host runner. It reads and decrypts `.at64` bundles, validates inputs and patch outputs, writes aligned ZIP entries, signs and verifies the output.
-- `engine/src/main/kotlin/dev/airtouch64/engine/BundleCrypto.kt`: reads AT64 formats 2 through 4. The embedded bundle uses outer format 4 and inner manifest version 3. The authenticated JSON header accompanies a ZIP payload encrypted with AES-GCM.
-- `tools/make_bundle.py`: host-side generator. Release runs require `--require-local-swf`; experimental SWF deltas need the explicit `--allow-swf-delta` flag. Generation verifies the audited transform hashes and reconstructs every final APK entry before writing. `.at64` output is encrypted.
-- `app/src/main/assets/bundle.at64`: embedded app bundle. Root `bundle.at64` is an ignored generated distribution copy.
+- `engine/src/main/kotlin/dev/airtouch64/engine/BundleCrypto.kt`: reads AT64 formats 2 through 4. `bundle.at64` (1.3.7) uses outer format 4 and inner manifest version 3, while `bundle-1.7.7.at64` (1.7.7) uses outer format 3 and inner manifest version 2. The authenticated JSON header accompanies a ZIP payload encrypted with AES-GCM.
+- `tools/make_bundle.py`: host-side generator. Release runs require `--require-local-swf`; SWF deltas need `--allow-swf-delta`. It supports `resource-v1` (with `resource-v2` fallback for shader `<filter>` header normalization) and `--copy-launcher-icons` (validates PNG signature and IHDR dimensions against `--final`, sourcing the 7 launcher icon PNGs from `--source` instead of bundling AAPT2-crunched shell icons; without the flag, `sourceCopies` stays at 10). Generation verifies transform hashes and checks the reconstructed APK entry by entry before writing, expecting those 7 icon entries from `--source` instead of `--final` when `--copy-launcher-icons` is passed. `.at64` output is encrypted.
+- `tools/resource_transforms.py` and `engine/src/main/kotlin/dev/airtouch64/engine/ResourceTransformations.kt`: shared deterministic resource transforms accepting `resource-v1` and `resource-v2`, 11 locales (including `ko`, `zh-CN`, and `zh-TW`), and both `ttgallerysettingsdetailpanelmodule.cabmod` and `ttgallerysettingspanelmodule.cabmod`. `resource-v1` is byte-for-byte unchanged so the 1.3.7 bundle stays unaffected.
+- `app/src/main/assets/bundle.at64` and `app/src/main/assets/bundle-1.7.7.at64`: embedded app bundles for 1.3.7 and 1.7.7. Root `bundle.at64` is an ignored generated distribution copy.
 
 ## Build and run
 
@@ -59,29 +60,49 @@ JAVA_HOME=<path-to-jdk-21> ./gradlew :app:connectedDebugAndroidTest
 
 The release build reads signing values from an untracked `keystore.properties` file or the `AIRTOUCH_RELEASE_*` environment variables. See `keystore.properties.example`. Without release signing configured, the release APK is unsigned.
 
-To regenerate the bundle, build the AIR shell and final APK on a host with AIR SDK, FFDec, NDK and `bsdiff4` available, then run:
+To regenerate the 1.3.7 bundle, build the AIR shell and final APK on a host with AIR SDK, FFDec, NDK and `bsdiff4` available, then run:
 
 ```sh
-python3 tools/make_bundle.py --base BASE.apk --final FINAL.apk --source SOURCE.apk --output BUNDLE.at64 --require-local-swf
+python3 tools/make_bundle.py --base BASE.apk --final FINAL.apk --source SOURCE.apk --output BUNDLE.at64 --require-local-swf --copy-launcher-icons
 ```
 
-Pass `--package-name <pkg>` to embed an optional `packageName` field in the bundle header and manifest. The `--base`, `--final` and `--source` APKs are host build inputs and are not stored in this repository.
+For the 1.7.7 bundle, which uses an SWF delta and copies launcher icons from `--source`:
+
+```sh
+python3 tools/make_bundle.py --base BASE.apk --final FINAL.apk --source SOURCE.apk --output app/src/main/assets/bundle-1.7.7.at64 --allow-swf-delta --copy-launcher-icons --name "Ps Touch 1.7.7 Landscape ARM64" --version 1.0.0 --package-name air.org.psccrevived.pstouch177
+```
+
+Pass `--package-name <pkg>` to embed an optional `packageName` field in the bundle header and manifest, and `--copy-launcher-icons` to source the 7 launcher icon PNGs from `--source` instead of `--final` (without it, `sourceCopies` stays at 10). The `--base`, `--final` and `--source` APKs are host build inputs and are not stored in this repository.
 
 ## Verified behavior
 
-Recorded from the latest validation run:
+Recorded from the latest validation runs:
 
+1.3.7 (`app/src/main/assets/bundle.at64`; `resource-v1` unchanged):
+
+- Regenerated from 10,011,295 bytes to 9,690,588 bytes (-320,707 bytes, ~313.2 KiB) by migrating the 7 launcher icons (`res/{cH,7j,_J,mS,ly,hW,Ba}.png`) from `shell/res/` to `sourceCopies` with `--copy-launcher-icons`, keeping `resource-v1` byte-for-byte unchanged and preserving all 5 `resourceOverrides` and 13 `resourceTransforms`.
+- `sourceCopies` increased from 10 to 17; the inner ZIP dropped from 82 to 75 entries (none of the 7 launcher PNGs remain in `shell/res/`).
 - The audited SWF changes are `TTApplication.applicationWillRun` startup handling, `TTSyncEngine.initialize` local sync selection, and brush color/opacity handling in `TTBrushTool` and `TTPaintTool`. The reference comparison found no camera or splash changes for this supported source. ABC serialization differences do not imply a behavior difference; the transform is gated by its complete output hash and the method-level selectors.
 - Startup keeps the Stage reference on the expected namespace and replaces the startup expression in place. Sync forces `TTExtensionWrapper.instance.isAvailable()` false so SyncFile stays local. Painting accumulates opaque white coverage, then applies the brush color and opacity when finalizing; eraser and pen-eraser branches remain intact. Camera permission and app-splash edits belong to other source variants, and the Android insets fix is a DEX change.
 
-- `--require-local-swf` regenerated the bundle from the supported source APK, approved ARM64 base and final APK. Reconstruction matched all 353 non-signature entries.
-- The embedded bundle uses manifest version 3 (`local-transform-v1`) and outer AT64 version 4. Its 82-entry payload has no `patches/swf.bdf` or main `assets/TTPixel.swf`; shell and extension SWFs remain.
+- `--require-local-swf --copy-launcher-icons` regenerated the bundle from the supported source APK, approved ARM64 base and final APK. End-to-end patching produces a valid signed APK with 353 non-signature entries: 346 entries are byte-for-byte identical to the previous build, and the 7 launcher icons match the source APK and are written with `STORE` and 4-byte alignment.
+- The embedded 1.3.7 bundle uses manifest version 3 (`local-transform-v1`) and outer AT64 version 4. Its 75-entry payload has no `patches/swf.bdf` or main `assets/TTPixel.swf`; shell and extension SWFs remain.
 - Host patching and the API 35 device test both verified the output SWF SHA-256 `496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5`. The device test passed signature verification and the 353-entry check.
 - All eight EGL shader rendering tests passed using shaders reconstructed from the source APK.
 - All four transformed shaders compiled and drew through GLES 2 on the API 35 emulator using the generated APK. Comic, Posterize Color and Threshold also previewed on a transparent canvas in the app; Replace Color is categorized as `generic` and is not exposed in the filter menu.
 - The patched APK launched on the API 35 emulator. The About screen showed the expected project text in English, Portuguese and Japanese, including the project-source and third-party notice labels.
 - `python3 -m unittest discover -s tools`, `:engine:test` and `:app:assembleDebug` passed.
 - A previous build's full patch pipeline, signing and verification passed on a Galaxy S24 Ultra running Android 16; that device check predates the resource transformation bundle.
+
+1.7.7 (`app/src/main/assets/bundle-1.7.7.at64`):
+
+- Regenerated from 13,946,566 bytes to 13,309,229 bytes (-637,337 bytes, ~622.4 KiB).
+- Uses outer AT64 `formatVersion = 3` and inner `manifest.json` `formatVersion = 2`, with `name = "Ps Touch 1.7.7 Landscape ARM64"`, `packageName = "air.org.psccrevived.pstouch177"`, and `version = "1.0.0"`.
+- `resourceOverrides` dropped from 17 to 1 (only `assets/resource/application/about.txt`).
+- `resourceTransforms` increased from 0 to 16: 12 entries using `resource-v1` (11 `application.zstrings` across locales including `ko`, `zh-CN`, and `zh-TW`, plus `gallery/ttgallerysettingspanelmodule.cabmod`) and 4 `.fs` shaders using `resource-v2` (`comic.fs`, `posterize.fs`, `replacecolor.fs`, `threshold.fs`).
+- `sourceCopies` increased from 10 to 17, adding the 7 launcher icons from the 1.7.7 source APK (`res/drawable-ldpi|mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi/icon.png` and `res/drawable-xhdpi/ouya_icon.png` mapped to `res/{cH,7j,_J,mS,ly,hW,Ba}.png`). None of those 7 PNGs remain in `shell/`, and the original PNGs are written to the final APK with `STORE` and 4-byte alignment.
+- `dexPatches` (1), `swf` (delta), and `nativeLibs` (1) are unchanged.
+- End-to-end patching of 1.7.7 produces a valid signed APK with 443 non-signature entries; all 16 transformed resources match the previous overrides byte-for-byte, and all 7 launcher icons match the source APK.
 
 The current embedded bundles are `app/src/main/assets/bundle.at64` (1.3.7) and `app/src/main/assets/bundle-1.7.7.at64` (1.7.7).
 

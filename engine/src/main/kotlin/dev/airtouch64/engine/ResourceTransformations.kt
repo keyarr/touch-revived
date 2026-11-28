@@ -16,12 +16,17 @@ internal object ResourceTransformations {
         return output
     }
 
+    private val aboutEntries = setOf(
+        "assets/resource/application/gallery/ttgallerysettingsdetailpanelmodule.cabmod",
+        "assets/resource/application/gallery/ttgallerysettingspanelmodule.cabmod",
+    )
+
     fun apply(entry: String, operation: String, input: ByteArray): ByteArray {
-        require(operation == "resource-v1") { "Unsupported resource operation: $operation" }
-        val locale = Regex("assets/resource/application/(de|en|es|fr|it|ja|pt|ru)/application\\.zstrings").matchEntire(entry)?.groupValues?.get(1)
+        require(operation == "resource-v1" || operation == "resource-v2") { "Unsupported resource operation: $operation" }
+        val locale = Regex("assets/resource/application/(de|en|es|fr|it|ja|ko|pt|ru|zh-CN|zh-TW)/application\\.zstrings").matchEntire(entry)?.groupValues?.get(1)
         if (locale != null) return catalog(input, locale)
-        if (entry.startsWith("assets/resource/application/filters/")) return shader(entry, input)
-        require(entry == "assets/resource/application/gallery/ttgallerysettingsdetailpanelmodule.cabmod") {
+        if (entry.startsWith("assets/resource/application/filters/")) return shader(entry, input, operation)
+        require(entry in aboutEntries) {
             "Unsupported resource transformation: $entry"
         }
         return about(input)
@@ -98,12 +103,72 @@ internal object ResourceTransformations {
         return text.toByteArray(StandardCharsets.UTF_8)
     }
 
-    private fun shader(entry: String, input: ByteArray): ByteArray {
+    private fun String.replaceOnce(old: String, new: String): String {
+        val index = indexOf(old)
+        if (index < 0) return this
+        return replaceRange(index, index + old.length, new)
+    }
+
+    private fun normalizeShaderHeader(name: String, text: String): String {
+        val start = text.indexOf("<filter")
+        val endTag = text.indexOf("</filter>")
+        if (start < 0 || endTag < start) return text
+        val end = endTag + "</filter>".length
+        var header = text.substring(start, end)
+        when (name) {
+            "comic.fs" -> {
+                header = header
+                    .replaceOnce("label=\"Posterize\"", "label=\"\$\$\$/Shader/Comic=Comic\"")
+                    .replaceOnce("varname=\"threshold\" label=\"Colors\"", "varname=\"threshold\" label=\"\$\$\$/Shader/Colors=Colors\"")
+                    .replaceOnce("varname=\"edgeStrength\" label=\"Edge Strength\"", "varname=\"edgeStrength\" label=\"\$\$\$/Shader/Intensity=Intensity\"")
+                    .replaceOnce("varname=\"edgeLevel\" label=\"Edge Level\"", "varname=\"edgeLevel\" label=\"\$\$\$/Shader/Edges=Edges\"")
+            }
+            "posterize.fs" -> {
+                header = header
+                    .replaceOnce("label=\"Posterize\"", "label=\"\$\$\$/Shader/Posterize=Posterize\"")
+                    .replaceOnce("varname=\"numColors\" label=\"Colors\"", "varname=\"numColors\" label=\"\$\$\$/Shader/Colors=Colors\"")
+            }
+            "replacecolor.fs" -> {
+                header = header
+                    .replaceOnce("label=\"Replace Color\"", "label=\"\$\$\$/Shader/Replace Color=Replace Color\"")
+                    .replaceOnce("varname=\"sampleColor\" label=\"Sample Color\"", "varname=\"sampleColor\" label=\"\$\$\$/Shader/Sample=Sample\"")
+                    .replaceOnce("varname=\"replaceColor\" label=\"Sample Color\"", "varname=\"replaceColor\" label=\"\$\$\$/Shader/Replace=Replace\"")
+                    .replaceOnce("varname=\"threshold\" label=\"Threshold\"", "varname=\"threshold\" label=\"\$\$\$/Shader/Threshold=Threshold\"")
+                    .replaceOnce("varname=\"intensity\" label=\"Amount\"", "varname=\"intensity\" label=\"\$\$\$/Shader/Amount=Amount\"")
+            }
+            "threshold.fs" -> {
+                header = header
+                    .replace("\r</filter>", "\n</filter>")
+                    .replaceOnce("<filter id=\"thresholdShader\" label=\"Threshold\"", "<filter id=\"thresholdShader\" label=\"\$\$\$/Shader/Threshold=Threshold\"")
+                    .replaceOnce("varname=\"color1\" label=\"Color 1\"", "varname=\"color1\" label=\"\$\$\$/Shader/Fore Color=Fore Color\"")
+                    .replaceOnce("varname=\"color2\" label=\"Color 2\"", "varname=\"color2\" label=\"\$\$\$/Shader/Back Color=Back Color\"")
+                    .replaceOnce("varname=\"threshold\" label=\"Threshold\"", "varname=\"threshold\" label=\"\$\$\$/Shader/Threshold=Threshold\"")
+                    .replaceOnce("varname=\"smoothness\" label=\"Smoothness\"", "varname=\"smoothness\" label=\"\$\$\$/Shader/Smoothness=Smoothness\"")
+                val varOrderRegex = Regex(
+                    "([ \\t]*<var\\b[^>]*\\bvarname=\"color1\"[^>]*/>\\n)" +
+                        "([ \\t]*<var\\b[^>]*\\bvarname=\"color2\"[^>]*/>\\n)" +
+                        "([ \\t]*<var\\b[^>]*\\bvarname=\"threshold\"[^>]*/>\\n)" +
+                        "([ \\t]*<var\\b[^>]*\\bvarname=\"smoothness\"[^>]*/>\\n)"
+                )
+                val match = varOrderRegex.find(header)
+                if (match != null) {
+                    val reordered = match.groupValues[3] + match.groupValues[4] + match.groupValues[1] + match.groupValues[2]
+                    header = header.replaceRange(match.range, reordered)
+                }
+            }
+        }
+        return text.replaceRange(start, end, header)
+    }
+
+    private fun shader(entry: String, input: ByteArray, operation: String): ByteArray {
         val name = entry.substringAfterLast('/')
         require(name in ShaderMainBlocks.byName) { "Unsupported shader transformation: $entry" }
         var text = input.toString(StandardCharsets.UTF_8)
         check(Regex("void main\\(\\)").findAll(text).count() == 1) { "$entry: expected one main function" }
         text = text.replace("/*$$$ \n", "/*$$$\n")
+        if (operation == "resource-v2") {
+            text = normalizeShaderHeader(name, text)
+        }
         when (name) {
             "posterize.fs" -> {
                 text = text.replace("min=\"1\" max=\"32\"", "min=\"2\" max=\"32\"")

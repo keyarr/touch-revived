@@ -16,6 +16,7 @@ import io
 import json
 import pathlib
 import re
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -47,7 +48,31 @@ SOURCE_COPIES = [
     ("res/raw/rgba8888", "res/b8"),
     ("res/raw/rgba8888", "res/iv"),
 ]
+LAUNCHER_ICON_SOURCE_COPIES = [
+    ("res/drawable-ldpi/icon.png", "res/cH.png"),
+    ("res/drawable-mdpi/icon.png", "res/7j.png"),
+    ("res/drawable-hdpi/icon.png", "res/_J.png"),
+    ("res/drawable-xhdpi/icon.png", "res/mS.png"),
+    ("res/drawable-xxhdpi/icon.png", "res/ly.png"),
+    ("res/drawable-xxxhdpi/icon.png", "res/hW.png"),
+    ("res/drawable-xhdpi/ouya_icon.png", "res/Ba.png"),
+]
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SOURCE_COPY_ENTRIES = {entry for _, entry in SOURCE_COPIES}
+
+
+def png_dimensions(data: bytes, label: str) -> tuple[int, int]:
+    if (
+        len(data) < 24
+        or data[:8] != PNG_SIGNATURE
+        or data[8:12] != b"\x00\x00\x00\x0d"
+        or data[12:16] != b"IHDR"
+    ):
+        raise SystemExit(f"invalid PNG header for launcher icon: {label}")
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        raise SystemExit(f"invalid PNG dimensions for launcher icon: {label}")
+    return width, height
 
 
 def is_apk_metadata(name: str) -> bool:
@@ -117,6 +142,11 @@ def main() -> None:
         action="store_true",
         help="carry every changed resource as an override instead of a deterministic transform",
     )
+    parser.add_argument(
+        "--copy-launcher-icons",
+        action="store_true",
+        help="copy launcher icons from the source APK instead of bundling AAPT2-crunched shell icons",
+    )
     parser.add_argument("--name", default="PS Touch Revived ARM64")
     parser.add_argument("--version", default="1.0.0")
     parser.add_argument("--package-name", default=None)
@@ -138,6 +168,27 @@ def main() -> None:
         if final.get(entry) != data:
             raise SystemExit(f"source copy does not match final APK: {source_entry} -> {entry}")
         source_copies.append({"sourceEntry": source_entry, "entry": entry, "sha256": sha256(data)})
+
+    launcher_icon_entries: dict[str, bytes] = {}
+    if args.copy_launcher_icons:
+        for source_entry, entry in LAUNCHER_ICON_SOURCE_COPIES:
+            if source_entry not in source:
+                raise SystemExit(f"missing launcher icon in source APK: {source_entry}")
+            if entry not in final:
+                raise SystemExit(f"missing launcher icon in final APK: {entry}")
+            source_data = source[source_entry]
+            final_data = final[entry]
+            source_dims = png_dimensions(source_data, source_entry)
+            final_dims = png_dimensions(final_data, entry)
+            if source_dims != final_dims:
+                raise SystemExit(
+                    f"launcher icon dimensions differ for {source_entry} -> {entry}: "
+                    f"{source_dims} vs {final_dims}"
+                )
+            source_copies.append({"sourceEntry": source_entry, "entry": entry, "sha256": sha256(source_data)})
+            launcher_icon_entries[entry] = source_data
+
+    excluded_source_copy_entries = SOURCE_COPY_ENTRIES | set(launcher_icon_entries)
 
     source_swf = source[SWF_ENTRY]
     final_swf = final[SWF_ENTRY]
@@ -200,14 +251,23 @@ def main() -> None:
             continue
         if source.get(name) == final[name]:
             continue
-        if name.endswith("application.zstrings") or name.endswith("ttgallerysettingsdetailpanelmodule.cabmod") or name.startswith("assets/resource/application/filters/") and name.endswith(".fs"):
+        if (
+            name.endswith("application.zstrings")
+            or name.endswith("ttgallerysettingsdetailpanelmodule.cabmod")
+            or name.endswith("ttgallerysettingspanelmodule.cabmod")
+            or (name.startswith("assets/resource/application/filters/") and name.endswith(".fs"))
+        ):
             original = source[name]
-            transformed = transform_resource(name, original)
+            operation = "resource-v1"
+            transformed = transform_resource(name, original, operation)
+            if transformed != final[name] and name.startswith("assets/resource/application/filters/") and name.endswith(".fs"):
+                operation = "resource-v2"
+                transformed = transform_resource(name, original, operation)
             if transformed != final[name]:
                 raise SystemExit(f"resource transformation does not match final APK: {name}")
             resource_transforms.append({
                 "entry": name,
-                "operation": "resource-v1",
+                "operation": operation,
                 "inputSha256": sha256(original),
                 "outputSha256": sha256(transformed),
             })
@@ -226,11 +286,11 @@ def main() -> None:
     for name, data in base.items():
         if is_signature(name):
             continue
-        if name == SWF_ENTRY or name.startswith(RESOURCE_PREFIX) or name in SOURCE_COPY_ENTRIES or is_apk_metadata(name):
+        if name == SWF_ENTRY or name.startswith(RESOURCE_PREFIX) or name in excluded_source_copy_entries or is_apk_metadata(name):
             continue
         shell[name] = data
     for name, data in final.items():
-        if is_apk_metadata(name) and name not in SOURCE_COPY_ENTRIES:
+        if is_apk_metadata(name) and name not in excluded_source_copy_entries:
             shell[name] = data
 
     manifest = {
@@ -239,7 +299,7 @@ def main() -> None:
         "version": args.version,
         "source": {
             "sha256": [sha256(args.source.read_bytes())],
-            "requiredEntries": sorted({SWF_ENTRY, *(entry for entry, _ in SOURCE_COPIES)}),
+            "requiredEntries": sorted({SWF_ENTRY, *(copy["sourceEntry"] for copy in source_copies)}),
             "swfEntry": SWF_ENTRY,
         },
         "swf": ({
@@ -283,7 +343,7 @@ def main() -> None:
     }
     rebuilt.update({
         name: data for name, data in final.items()
-        if is_apk_metadata(name) and name not in SOURCE_COPY_ENTRIES
+        if is_apk_metadata(name) and name not in excluded_source_copy_entries
     })
     for name, data in source.items():
         if name.startswith(RESOURCE_PREFIX):
@@ -291,7 +351,9 @@ def main() -> None:
     for copy in source_copies:
         rebuilt[copy["entry"]] = source[copy["sourceEntry"]]
     for transform in resource_transforms:
-        rebuilt[transform["entry"]] = transform_resource(transform["entry"], source[transform["entry"]])
+        rebuilt[transform["entry"]] = transform_resource(
+            transform["entry"], source[transform["entry"]], transform["operation"]
+        )
     for override in overrides:
         rebuilt[override["entry"]] = final[override["entry"]]
     if local_swf:
@@ -306,6 +368,8 @@ def main() -> None:
     for patch in dex_patches:
         rebuilt[patch["entry"]] = bsdiff4.patch(base[patch["entry"]], dex_deltas[patch["patch"]])
     expected = {name: data for name, data in final.items() if not is_signature(name)}
+    for entry, source_data in launcher_icon_entries.items():
+        expected[entry] = source_data
     if set(rebuilt) != set(expected):
         missing = sorted(set(expected) - set(rebuilt))
         extra = sorted(set(rebuilt) - set(expected))

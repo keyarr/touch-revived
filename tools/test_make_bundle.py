@@ -2,13 +2,25 @@ import json
 import hashlib
 import os
 import pathlib
+import struct
 import subprocess
 import tempfile
 import unittest
 import zipfile
 
-from make_bundle import SOURCE_COPIES, SUPPORTED_SWF_INPUT_SHA256, TRANSFORMED_SWF_SHA256, transform_swf
+from make_bundle import (
+    LAUNCHER_ICON_SOURCE_COPIES,
+    SOURCE_COPIES,
+    SUPPORTED_SWF_INPUT_SHA256,
+    TRANSFORMED_SWF_SHA256,
+    transform_swf,
+)
 from resource_transforms import apply
+
+
+def fake_png(width: int, height: int, tag: bytes = b"") -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00" + tag
 
 
 class MakeBundleTest(unittest.TestCase):
@@ -20,7 +32,16 @@ class MakeBundleTest(unittest.TestCase):
         self.assertEqual(b"FWS", output[:3])
         self.assertEqual("496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5", hashlib.sha256(output).hexdigest())
 
-    def create_inputs(self, directory, unclassified=False, source_swf=None, final_swf=b"patched swf"):
+    def create_inputs(
+        self,
+        directory,
+        unclassified=False,
+        source_swf=None,
+        final_swf=b"patched swf",
+        include_launcher_icons=False,
+        mismatch_icon_dims=False,
+        include_v2_resources=False,
+    ):
         source_path = directory / "source.apk"
         base_path = directory / "base.apk"
         final_path = directory / "final.apk"
@@ -35,6 +56,32 @@ class MakeBundleTest(unittest.TestCase):
         }
         for source_entry, _ in SOURCE_COPIES:
             source.setdefault(source_entry, ("source:" + source_entry).encode())
+        if include_launcher_icons:
+            for index, (source_entry, _) in enumerate(LAUNCHER_ICON_SOURCE_COPIES):
+                source[source_entry] = fake_png(48 + index, 48 + index, b"src")
+        if include_v2_resources:
+            cabmod = "assets/resource/application/gallery/ttgallerysettingspanelmodule.cabmod"
+            source[cabmod] = (
+                '<view><text id="text2locprivate" text="old"/>'
+                '<text id="ttboldtext112ttlargetextlocprivate" text="old"/>'
+                '<text id="text22locprivate" text="old"/>'
+                '<text id="text3locprivate" text="old"/>'
+                '<ttactiontext id="text11" text="old"/>'
+                '<text id="text321locprivate" text="old"/>'
+                '<text id="text322locprivate" text="old"/>'
+                '<text id="text31ttlargetext" text="old"/>'
+                '<ttactiontext id="text111" text="old"/></view>'
+            ).encode("utf-8")
+            shader = "assets/resource/application/filters/threshold.fs"
+            source[shader] = (
+                '/*$$$ \n'
+                '<filter id="thresholdShader" label="Threshold" category="effects" vartype="custom" >\n'
+                '\t<var varname="color1" label="Color 1" type="coloralpha" default="ff000000" />\n'
+                '\t<var varname="color2" label="Color 2" type="coloralpha" default="ffffffff" />\n'
+                '\t<var varname="threshold" label="Threshold" type="number" numFactor="100" min="0" max="1" default="0.5" />\n'
+                '\t<var varname="smoothness" label="Smoothness" type="number" numFactor="100" min="0" max="1" default="0" />\r'
+                '</filter>\n*/\nprecision highp float;\n\nuniform float threshold;\n\nvarying vec2 mainTexCoord;\nvoid main() {}\n'
+            ).encode("utf-8")
         base = {
             "classes.dex": b"base dex",
             "assets/TTPixel.swf": b"source swf",
@@ -57,6 +104,15 @@ class MakeBundleTest(unittest.TestCase):
             final[destination] = source[source_entry]
         catalog = "assets/resource/application/en/application.zstrings"
         final[catalog] = apply(catalog, source[catalog])
+        if include_v2_resources:
+            cabmod = "assets/resource/application/gallery/ttgallerysettingspanelmodule.cabmod"
+            final[cabmod] = apply(cabmod, source[cabmod], "resource-v1")
+            shader = "assets/resource/application/filters/threshold.fs"
+            final[shader] = apply(shader, source[shader], "resource-v2")
+        if include_launcher_icons:
+            for index, (_, destination) in enumerate(LAUNCHER_ICON_SOURCE_COPIES):
+                dim = (99 if mismatch_icon_dims and index == 0 else 48 + index)
+                final[destination] = fake_png(dim, dim, b"crunched-different-bytes")
         final["assets/resource/application/about.txt"] = b"project about\n"
         final["lib/arm64-v8a/project.so"] = b"native"
         if unclassified:
@@ -70,8 +126,18 @@ class MakeBundleTest(unittest.TestCase):
     def run_generator(
         self, directory, unclassified=False, source_swf=None, final_swf=b"patched swf",
         require_local=False, allow_swf_delta=True, package_name=None,
+        copy_launcher_icons=False, include_launcher_icons=False,
+        mismatch_icon_dims=False, include_v2_resources=False,
     ):
-        source, base, final = self.create_inputs(directory, unclassified, source_swf, final_swf)
+        source, base, final = self.create_inputs(
+            directory,
+            unclassified,
+            source_swf,
+            final_swf,
+            include_launcher_icons=include_launcher_icons,
+            mismatch_icon_dims=mismatch_icon_dims,
+            include_v2_resources=include_v2_resources,
+        )
         output = directory / "bundle.zip"
         root = pathlib.Path(__file__).resolve().parent.parent
         result = subprocess.run(
@@ -79,6 +145,7 @@ class MakeBundleTest(unittest.TestCase):
              "--final", str(final), "--output", str(output)] +
             (["--require-local-swf"] if require_local else []) +
             (["--allow-swf-delta"] if allow_swf_delta and not require_local else []) +
+            (["--copy-launcher-icons"] if copy_launcher_icons else []) +
             (["--package-name", package_name] if package_name is not None else []),
             cwd=root, capture_output=True, text=True,
         )
@@ -101,6 +168,106 @@ class MakeBundleTest(unittest.TestCase):
                 self.assertEqual(b"PS Touch manifest", archive.read("shell/AndroidManifest.xml"))
                 self.assertEqual(b"PS Touch resources", archive.read("shell/resources.arsc"))
                 self.assertEqual(b"PS Touch icon", archive.read("shell/res/icon.png"))
+
+    def test_copy_launcher_icons_and_v2_resources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result, output = self.run_generator(
+                pathlib.Path(temp),
+                copy_launcher_icons=True,
+                include_launcher_icons=True,
+                include_v2_resources=True,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            with zipfile.ZipFile(output) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(17, len(manifest["sourceCopies"]))
+                required = set(manifest["source"]["requiredEntries"])
+                payload = set(archive.namelist())
+                for source_entry, destination in LAUNCHER_ICON_SOURCE_COPIES:
+                    self.assertIn(source_entry, required)
+                    self.assertNotIn(f"shell/{destination}", payload)
+                transforms = {item["entry"]: item["operation"] for item in manifest["resourceTransforms"]}
+                self.assertEqual("resource-v1", transforms["assets/resource/application/en/application.zstrings"])
+                self.assertEqual("resource-v1", transforms["assets/resource/application/gallery/ttgallerysettingspanelmodule.cabmod"])
+                self.assertEqual("resource-v2", transforms["assets/resource/application/filters/threshold.fs"])
+
+    def test_copy_launcher_icons_rejects_ihdr_dimension_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result, output = self.run_generator(
+                pathlib.Path(temp),
+                copy_launcher_icons=True,
+                include_launcher_icons=True,
+                mismatch_icon_dims=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("launcher icon dimensions differ", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_copy_launcher_icons_rejects_invalid_png(self):
+        for bad_png in (b"not a png", fake_png(0, 48)):
+            with tempfile.TemporaryDirectory() as temp:
+                directory = pathlib.Path(temp)
+                source, base, final = self.create_inputs(directory, include_launcher_icons=True)
+                with zipfile.ZipFile(source, "r") as zin:
+                    entries = {name: zin.read(name) for name in zin.namelist()}
+                entries[LAUNCHER_ICON_SOURCE_COPIES[0][0]] = bad_png
+                with zipfile.ZipFile(source, "w") as zout:
+                    for name, data in entries.items():
+                        zout.writestr(name, data)
+                output = directory / "bundle.zip"
+                root = pathlib.Path(__file__).resolve().parent.parent
+                result = subprocess.run(
+                    ["python3", "tools/make_bundle.py", "--source", str(source), "--base", str(base),
+                     "--final", str(final), "--output", str(output), "--allow-swf-delta", "--copy-launcher-icons"],
+                    cwd=root, capture_output=True, text=True,
+                )
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("invalid PNG", result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_copy_launcher_icons_rejects_missing_icon_in_source_or_final(self):
+        for drop_from in ("source", "final"):
+            with tempfile.TemporaryDirectory() as temp:
+                directory = pathlib.Path(temp)
+                source, base, final = self.create_inputs(directory, include_launcher_icons=True)
+                target_zip = source if drop_from == "source" else final
+                drop_entry = LAUNCHER_ICON_SOURCE_COPIES[0][0 if drop_from == "source" else 1]
+                with zipfile.ZipFile(target_zip, "r") as zin:
+                    entries = {name: zin.read(name) for name in zin.namelist() if name != drop_entry}
+                with zipfile.ZipFile(target_zip, "w") as zout:
+                    for name, data in entries.items():
+                        zout.writestr(name, data)
+                output = directory / "bundle.zip"
+                root = pathlib.Path(__file__).resolve().parent.parent
+                result = subprocess.run(
+                    ["python3", "tools/make_bundle.py", "--source", str(source), "--base", str(base),
+                     "--final", str(final), "--output", str(output), "--allow-swf-delta", "--copy-launcher-icons"],
+                    cwd=root, capture_output=True, text=True,
+                )
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(f"missing launcher icon in {drop_from} APK", result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_rejects_shader_matching_neither_v1_nor_v2(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            source, base, final = self.create_inputs(directory, include_v2_resources=True)
+            with zipfile.ZipFile(final, "r") as zin:
+                entries = {name: zin.read(name) for name in zin.namelist()}
+            entries["assets/resource/application/filters/threshold.fs"] = b"/* mismatched shader */\nvoid main() {}\n"
+            with zipfile.ZipFile(final, "w") as zout:
+                for name, data in entries.items():
+                    zout.writestr(name, data)
+            output = directory / "bundle.zip"
+            root = pathlib.Path(__file__).resolve().parent.parent
+            result = subprocess.run(
+                ["python3", "tools/make_bundle.py", "--source", str(source), "--base", str(base),
+                 "--final", str(final), "--output", str(output), "--allow-swf-delta"],
+                cwd=root, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("resource transformation does not match final APK", result.stderr)
+            self.assertFalse(output.exists())
 
     def test_optional_package_name_is_written_only_when_provided(self):
         with tempfile.TemporaryDirectory() as temp:
