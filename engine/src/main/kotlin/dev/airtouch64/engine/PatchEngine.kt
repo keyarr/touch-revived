@@ -71,12 +71,17 @@ class PatchEngine(private val workspace: File) {
         bundle: File,
         output: File,
         identity: SigningIdentity,
+        packageNameOverride: String? = null,
         onEvent: (PatchEvent) -> Unit,
     ): PatchResult {
         workspace.mkdirs()
         val steps = mutableListOf<String>()
         var entryCount = 0
         val (manifest, bundleEntries) = BundleCrypto.decryptEntries(bundle, source)
+        val targetPackage = packageNameOverride ?: manifest.packageName
+        if (targetPackage != null) {
+            ApkPackageRenamer.validatePackageName(targetPackage)
+        }
         val resourceOwners = manifest.resourceOverrides.map { it.entry } +
             manifest.resourceTransforms.map { it.entry } + manifest.sourceCopies.map { it.entry }
         check(resourceOwners.size == resourceOwners.toSet().size) {
@@ -167,6 +172,18 @@ class PatchEngine(private val workspace: File) {
             entries[swfEntry] = swfOut
             for (lib in manifest.nativeLibs) {
                 entries[lib.entry] = readBundle(bundleEntries, lib.bundlePath)
+            }
+            if (targetPackage != null) {
+                val rawManifest = entries["AndroidManifest.xml"]
+                    ?: error("AndroidManifest.xml missing from assembled APK")
+                val (oldPackage, renamedManifest) = ApkPackageRenamer.renameManifest(rawManifest, targetPackage)
+                entries["AndroidManifest.xml"] = renamedManifest
+                if (oldPackage != targetPackage) {
+                    val rawArsc = entries["resources.arsc"]
+                        ?: error("resources.arsc missing from assembled APK")
+                    entries["resources.arsc"] = ApkPackageRenamer.renameResourcesArsc(rawArsc, oldPackage, targetPackage)
+                    onEvent(PatchEvent.Message("Package: $oldPackage -> $targetPackage"))
+                }
             }
 
             entryCount = entries.size

@@ -54,6 +54,6 @@ class PatchRepository(private val context: Context) {
     fun patch(source: File, bundle: File, identity: SigningIdentity, onEvent: (PatchEvent) -> Unit): PatchResult {
         val dir = File(context.filesDir, "patched").apply { mkdirs() }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-        return engine.patch(source, bundle, File(dir, "ps-touch-revived-$stamp.apk"), identity, onEvent)
+        return engine.patch(source, bundle, File(dir, "ps-touch-revived-$stamp.apk"), identity, onEvent = onEvent)
     }
 }

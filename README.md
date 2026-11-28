@@ -65,6 +65,8 @@ The Kotlin engine can also patch an APK on the host. Pass a supported source APK
 ./gradlew :engine:run --args="SOURCE.apk BUNDLE.at64 build/out.apk build/test-keys"
 ```
 
+Pass `--package-name <pkg>` (or `--package-name=<pkg>`) in `--args` to override the output APK package name while keeping the positional `<source.apk> <bundle.at64> <output.apk> [key-directory]` arguments.
+
 ## Release signing
 
 Release builds use a private keystore configured in `keystore.properties` or through the `AIRTOUCH_RELEASE_*` environment variables. See `app/build.gradle.kts` for the property names. Never commit the keystore or its passwords.

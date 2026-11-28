@@ -4,16 +4,43 @@ import java.io.File
 
 /**
  * Host runner used to validate the bundle and the engine without a device:
- *   ./gradlew :engine:run --args="source.apk bundle.at64 out.apk keys"
+ *   ./gradlew :engine:run --args="[--package-name <pkg>] source.apk bundle.at64 out.apk keys"
  */
 fun main(args: Array<String>) {
-    if (args.size < 3) {
-        error("usage: main <source.apk> <bundle.at64> <output.apk> [key-directory]")
+    var packageNameOverride: String? = null
+    val positional = mutableListOf<String>()
+    var i = 0
+    while (i < args.size) {
+        val arg = args[i]
+        when {
+            arg == "--package-name" -> {
+                if (i + 1 >= args.size) error("--package-name requires a value")
+                val value = args[i + 1]
+                if (value.startsWith("-")) error("invalid --package-name value: $value")
+                packageNameOverride = value
+                i += 2
+            }
+            arg.startsWith("--package-name=") -> {
+                val value = arg.substringAfter('=')
+                if (value.isEmpty() || value.startsWith("-")) error("invalid --package-name value: $value")
+                packageNameOverride = value
+                i++
+            }
+            arg.startsWith("--") -> error("unknown option: $arg")
+            else -> {
+                positional += arg
+                i++
+            }
+        }
     }
-    val source = File(args[0])
-    val bundle = File(args[1])
-    val output = File(args[2])
-    val keyDir = File(args.getOrElse(3) { "build/test-keys" })
+    if (positional.size !in 3..4) {
+        error("usage: main [--package-name <pkg>] <source.apk> <bundle.at64> <output.apk> [key-directory]")
+    }
+    packageNameOverride?.let(ApkPackageRenamer::validatePackageName)
+    val source = File(positional[0])
+    val bundle = File(positional[1])
+    val output = File(positional[2])
+    val keyDir = File(positional.getOrElse(3) { "build/test-keys" })
 
     val engine = PatchEngine(File(System.getProperty("java.io.tmpdir"), "airtouch64-engine"))
     val header = engine.readHeader(bundle)
@@ -24,7 +51,7 @@ fun main(args: Array<String>) {
     check(inspection.supported) { "source not supported" }
 
     val identity = SigningStore.loadOrCreate(keyDir)
-    val result = engine.patch(source, bundle, output, identity) { event ->
+    val result = engine.patch(source, bundle, output, identity, packageNameOverride) { event ->
         when (event) {
             is PatchEvent.Step -> println("step ${event.id}: ${event.state}")
             is PatchEvent.Message -> println("  ${event.text}")

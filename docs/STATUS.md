@@ -34,7 +34,7 @@ The signing key is stored in the app's private files and is removed when the app
 
 ## Build and run
 
-The Gradle wrapper uses Gradle 8.13. The project targets Java 17 bytecode; Java 21 is the configured local runtime used for the commands below.
+The Gradle wrapper uses Gradle 8.13. The project targets Java 17 bytecode; Java 21 is required as the Gradle runtime (Java 25 breaks Gradle 8.13, and `/usr/lib/jvm/java-21-openjdk` is empty on this host—use SDKMAN JDK 21 such as `/home/erick/.sdkman/candidates/java/21.0.11-tem`).
 
 Build the debug app:
 
@@ -47,6 +47,8 @@ Run the host patcher with a supported source APK and an `.at64` bundle:
 ```sh
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :engine:run --args="SOURCE.apk BUNDLE.at64 build/out.apk build/test-keys"
 ```
+
+Pass `--package-name <pkg>` (or `--package-name=<pkg>`) in `--args` to override the output APK package name; the positional `<source.apk> <bundle.at64> <output.apk> [key-directory]` form stays unchanged.
 
 Run the Android instrumentation test. It uses the embedded bundle and expects the supported source APK at `/data/local/tmp/pstouch-source.apk`:
 
@@ -63,7 +65,7 @@ To regenerate the bundle, build the AIR shell and final APK on a host with AIR S
 python3 tools/make_bundle.py --base BASE.apk --final FINAL.apk --source SOURCE.apk --output BUNDLE.at64 --require-local-swf
 ```
 
-The `--base`, `--final` and `--source` APKs are host build inputs and are not stored in this repository.
+Pass `--package-name <pkg>` to embed an optional `packageName` field in the bundle header and manifest. The `--base`, `--final` and `--source` APKs are host build inputs and are not stored in this repository.
 
 ## Verified behavior
 
@@ -87,11 +89,26 @@ The current embedded bundle is `app/src/main/assets/bundle.at64`.
 
 AIR's `AIRWindowSurfaceView.surfaceChanged()` treats every same-orientation height shrink as a soft keyboard resize. It queues `nativePerformWindowPanning(delta)`, sets `mSurfaceChangedForSoftKeyboard` and returns before updating `mHt` or sending the `ON_SIZE_CHANGED` event. When the navigation bar appears, the surface shrinks by the bar height, so the Stage keeps the taller size while the surface is shorter and drawing ends up offset from the touch point. Hiding the navigation bar made the offset disappear because the false keyboard branch never ran.
 
-The bundle's `classes.dex` patch gates that branch on the IME inset. `surfaceChanged()` asks `WindowInsets.getInsets(WindowInsets.Type.ime()).bottom` (API 30+) and only takes the keyboard panning path when an IME is actually visible. Otherwise it falls through to the normal resize path, which updates `mHt`, dispatches the size-changed event and resets `mSkipHeightFromTop`. Below API 30 and when insets are unavailable, the previous behavior is kept. `tools/patch_bundle_dex.py` regenerates the bundle delta from the patched smali; the canonical patch lives in the PS Touch Revived `experiments/ttpixel-arm64-test/patch-android-insets.py`.
+The bundle's `classes.dex` patch applies four AIR Android fixes (`tools/patch_bundle_dex.py`):
 
-Status: confirmed on a Galaxy A54 (`SM-A546E`), Android 15, 1080x2340, 421 dpi override, three-button navigation. A cold launch with the navigation bar visible keeps the `Ps Touch` top bar and newly drawn strokes land under the finger. Before the fix, the brush landed about 122 px above the touch point and the toolbar was hidden; leaving the app and returning from recents repaired it, consistent with the new surface taking the normal resize path.
+1. `AIRWindowSurfaceView.surfaceChanged()`: gates the soft-keyboard panning branch on `WindowInsets.getInsets(WindowInsets.Type.ime()).bottom` (API 30+) and only takes the keyboard panning path when an IME is actually visible. Otherwise it falls through to the normal resize path, which updates `mHt`, dispatches the size-changed event and resets `mSkipHeightFromTop`. Below API 30 and when insets are unavailable, the previous behavior is kept.
+2. `AndroidActivityWrapper$4.onApplyWindowInsets()`: drops the `WindowInsets.Type.navigationBars()` inset and `Math.max(ime, navBar)` computation, keeping only `WindowInsets.Type.ime()` and gating `PanEventData` / `Entrypoints.registerPanningCallback` behind `if-lez` on `ime.bottom` so navigation bar insets alone do not trigger window panning.
+3. `AIRWindowSurfaceView$4.run()`: removes the manufacturer/status-bar guard so `window.setFlags(0x400, 0x400)` (`FLAG_FULLSCREEN`) runs unconditionally on all devices, including Realme/ColorOS builds.
+4. `AIRRuntimeCheck.displayCutoutMode()`: returns `"shortEdges"` unconditionally.
 
-Untested: gesture navigation, landscape, the IME/keyboard path and the S24 Ultra.
+The canonical `surfaceChanged` patch lives in the PS Touch Revived `experiments/ttpixel-arm64-test/patch-android-insets.py`.
+
+Note on v0.1.4: the original v0.1.4 release APK (`8e30ae03065b03f9c2738901ba1c36151efcc341f21608130b88b728aa506a07`) shipped a dirty `SwfTransformations` build and must be replaced by v0.1.5 (`versionCode = 6`, `versionName = "0.1.5"`).
+
+Status: `surfaceChanged()` is confirmed on a Galaxy A54 (`SM-A546E`), Android 15, 1080x2340, 421 dpi override, three-button navigation. A cold launch with the navigation bar visible keeps the `Ps Touch` top bar and newly drawn strokes land under the finger. Before the fix, the brush landed about 122 px above the touch point and the toolbar was hidden; leaving the app and returning from recents repaired it, consistent with the new surface taking the normal resize path.
+
+Untested: the `onApplyWindowInsets` IME-only panning gate, `AIRWindowSurfaceView$4` fullscreen fix and `AIRRuntimeCheck.displayCutoutMode` `"shortEdges"` fix on a physical Realme device, as well as gesture navigation, landscape, the IME/keyboard path and the S24 Ultra.
+
+## Side-by-side package names
+
+The 1.3.7 bundle (`app/src/main/assets/bundle.at64`) keeps `air.org.psccrevived.pstouch`, while the 1.7.7 bundle (`app/src/main/assets/bundle-1.7.7.at64`) sets `packageName` in its header/manifest to `air.org.psccrevived.pstouch177` so both patched APKs can be installed side by side. When `packageName` (or `--package-name`) is set, the engine rewrites `AndroidManifest.xml` (the package name and provider authorities) and `resources.arsc`.
+
+Pending device validation: the AIR `application.xml` and `license.txt` still keep the `org.psccrevived.pstouch` ID, so on device the HARMAN runtime may display a `showInvalidPackage` warning and `ResourceFileManager` may fail to resolve `<package>.R` and fall back to RGB565.
 
 ## Known limitations
 

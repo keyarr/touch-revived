@@ -69,7 +69,7 @@ class MakeBundleTest(unittest.TestCase):
 
     def run_generator(
         self, directory, unclassified=False, source_swf=None, final_swf=b"patched swf",
-        require_local=False, allow_swf_delta=True,
+        require_local=False, allow_swf_delta=True, package_name=None,
     ):
         source, base, final = self.create_inputs(directory, unclassified, source_swf, final_swf)
         output = directory / "bundle.zip"
@@ -78,7 +78,8 @@ class MakeBundleTest(unittest.TestCase):
             ["python3", "tools/make_bundle.py", "--source", str(source), "--base", str(base),
              "--final", str(final), "--output", str(output)] +
             (["--require-local-swf"] if require_local else []) +
-            (["--allow-swf-delta"] if allow_swf_delta and not require_local else []),
+            (["--allow-swf-delta"] if allow_swf_delta and not require_local else []) +
+            (["--package-name", package_name] if package_name is not None else []),
             cwd=root, capture_output=True, text=True,
         )
         return result, output
@@ -89,6 +90,7 @@ class MakeBundleTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             with zipfile.ZipFile(output) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
+                self.assertNotIn("packageName", manifest)
                 self.assertEqual(["assets/resource/application/about.txt"],
                                  [item["entry"] for item in manifest["resourceOverrides"]])
                 self.assertEqual(1, len(manifest["resourceTransforms"]))
@@ -99,6 +101,24 @@ class MakeBundleTest(unittest.TestCase):
                 self.assertEqual(b"PS Touch manifest", archive.read("shell/AndroidManifest.xml"))
                 self.assertEqual(b"PS Touch resources", archive.read("shell/resources.arsc"))
                 self.assertEqual(b"PS Touch icon", archive.read("shell/res/icon.png"))
+
+    def test_optional_package_name_is_written_only_when_provided(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result, output = self.run_generator(
+                pathlib.Path(temp), package_name="air.org.psccrevived.pstouch177"
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            with zipfile.ZipFile(output) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual("air.org.psccrevived.pstouch177", manifest["packageName"])
+
+    def test_rejects_invalid_package_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for invalid in ("pstouch", "123.abc", "a." + "b" * 126):
+                result, output = self.run_generator(pathlib.Path(temp), package_name=invalid)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("invalid --package-name", result.stderr)
+                self.assertFalse(output.exists())
 
     def test_rejects_unclassified_resource_differences(self):
         with tempfile.TemporaryDirectory() as temp:

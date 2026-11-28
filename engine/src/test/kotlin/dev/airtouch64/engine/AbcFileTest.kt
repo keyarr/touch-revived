@@ -338,6 +338,36 @@ class AbcFileTest {
         val outputOtherTags = Swf.tags(output).filter { it.type != 82 }
         assertEquals(sourceOtherTags.size, outputOtherTags.size)
         sourceOtherTags.indices.forEach { assertContentEquals(sourceOtherTags[it].payload, outputOtherTags[it].payload) }
+
+        val finalizeMethod = outputAbc.findMethods(owner, "finalizeWork").single()
+        val finalizeCode = outputAbc.methodCode(finalizeMethod.methodIndex)!!
+        for (idx in outputAbc.multinameIndices("bitmapDataDidChange")) {
+            val callBytes = byteArrayOf(0x4F) + writeU30Bytes(idx) + byteArrayOf(0x00)
+            assertFalse(containsSlice(finalizeCode, callBytes), "Audited finalizeWork should not emit bitmapDataDidChange")
+        }
+
+        val unAudited = SwfTransformations.patchPaintMethods(SwfTransformations.patchStartupSyncAndBrush(source))
+        assertFalse(output.contentEquals(unAudited))
+        val unAuditedPayload = Swf.tags(unAudited).single { it.type == 82 }.payload
+        val unAuditedStart = (4 until unAuditedPayload.size).first { unAuditedPayload[it] == 0.toByte() } + 1
+        val unAuditedAbc = AbcFile.parse(unAuditedPayload.copyOfRange(unAuditedStart, unAuditedPayload.size))
+        val unAuditedFinalizeCode = unAuditedAbc.methodCode(
+            unAuditedAbc.findMethods(owner, "finalizeWork").single().methodIndex,
+        )!!
+        assertFalse(finalizeCode.contentEquals(unAuditedFinalizeCode))
+        assertTrue(
+            unAuditedAbc.multinameIndices("bitmapDataDidChange").any { idx ->
+                containsSlice(unAuditedFinalizeCode, byteArrayOf(0x4F) + writeU30Bytes(idx) + byteArrayOf(0x00))
+            },
+        )
+    }
+
+    private fun containsSlice(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return true
+        for (i in 0..(haystack.size - needle.size)) {
+            if (haystack.copyOfRange(i, i + needle.size).contentEquals(needle)) return true
+        }
+        return false
     }
 
     private fun emptyAbc(overlongFirstPoolCount: Boolean = false): ByteArray =

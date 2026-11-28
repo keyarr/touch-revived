@@ -32,7 +32,7 @@ def encrypt_bytes(source: pathlib.Path, archive_bytes: bytes) -> bytes:
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     password = digest.hexdigest().encode("ascii")
     key = hashlib.pbkdf2_hmac("sha256", password, salt, 120_000, dklen=32)
-    header_data = {key: manifest[key] for key in ("formatVersion", "name", "version", "source", "steps") if key in manifest}
+    header_data = {key: manifest[key] for key in ("formatVersion", "name", "version", "source", "steps", "packageName") if key in manifest}
     header_data["formatVersion"] = version
     header = json.dumps(header_data, separators=(",", ":"), ensure_ascii=False).encode()
     ciphertext = AESGCM(key).encrypt(nonce, archive_bytes, header)

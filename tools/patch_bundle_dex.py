@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Apply the navigation-bar touch offset fix to the DEX patch carried by the bundle.
+"""Apply AIR Android display and navigation fixes to the DEX patch carried by the bundle.
 
 The shipped bundle patches the AIR runtime DEX with a bsdiff delta. This tool regenerates that
-delta so the generated PS Touch APK keeps the canvas aligned with touch input when Android's
-navigation bar is visible.
+delta so the generated PS Touch APK enters fullscreen on Android builds that report a zero top
+display frame, uses the display cutout's short edges, keeps the canvas aligned with touch input
+when Android's navigation bar is visible, and only registers window panning from
+``onApplyWindowInsets`` when an IME is actually visible.
 
 Background: AIR's ``AIRWindowSurfaceView.surfaceChanged()`` treats every same-orientation height
-shrink as a soft keyboard resize. It queues ``nativePerformWindowPanning(delta)``, marks the
-surface as changed for the soft keyboard and returns before updating ``mHt`` or sending the
-normal size-changed event. When the navigation bar appears the surface shrinks by exactly that
-bar, so the Stage stays on the taller size while the surface is shorter and the drawing ends up
-offset from the touch point. The patch asks ``WindowInsets`` for the IME inset first and only
-takes the keyboard branch when an IME is really visible, otherwise it falls through to the normal
-resize path. Below API 30 the previous behaviour is kept.
+shrink as a soft keyboard resize, and ``AndroidActivityWrapper$4.onApplyWindowInsets()`` registers
+window panning using ``Math.max(ime.bottom, navBar.bottom)`` even when only the navigation bar is
+present. Both paths are gated on the IME inset so navigation bar changes do not trigger keyboard
+panning. Below API 30 the previous ``surfaceChanged()`` behaviour is kept.
 
 The canonical copy of this transformation lives in the PS Touch Revived repository at
 ``experiments/ttpixel-arm64-test/patch-android-insets.py``; keep both in sync.
@@ -39,6 +38,9 @@ import bsdiff4
 from encrypt_bundle import decrypt_bytes, encrypt_bytes
 
 SURFACE_VIEW = "com/adobe/air/AIRWindowSurfaceView.smali"
+FULLSCREEN_RUNNABLE = "com/adobe/air/AIRWindowSurfaceView$4.smali"
+AIR_RUNTIME_CHECK = "com/harman/services/AIRRuntimeCheck.smali"
+ACTIVITY_WRAPPER_INSETS = "com/adobe/air/AndroidActivityWrapper$4.smali"
 SURFACE_CHANGED_MARKER = "->getRootWindowInsets()"
 API_LEVEL = "34"
 
@@ -137,6 +139,123 @@ def patch_surface_changed_smali(smali_text: str) -> str:
     return smali_text[:method.start()] + patched + smali_text[method.end():]
 
 
+def patch_fullscreen_smali(smali_text: str) -> str:
+    """Always set FLAG_FULLSCREEN when AIR's fullscreen runnable executes."""
+    method = re.search(r"(?ms)^\.method public run\(\)V\n.*?^\.end method$", smali_text)
+    if not method:
+        raise SystemExit("AIRWindowSurfaceView$4.run() not found")
+    body = method.group()
+    manufacturer_check = re.search(
+        r"(?ms)^    sget-object v1, Landroid/os/Build;->MANUFACTURER:Ljava/lang/String;\n"
+        r".*?^    :cond_56\n    const/16 v1, 0x400\n",
+        body,
+    )
+    if not manufacturer_check:
+        if "Landroid/view/Window;->setFlags(II)V" in body and "Landroid/os/Build;->MANUFACTURER" not in body:
+            return smali_text
+        raise SystemExit("AIR fullscreen manufacturer/status-bar guard not found")
+
+    patched_body = body[:manufacturer_check.start()] + "    const/16 v1, 0x400\n" + body[manufacturer_check.end():]
+    return smali_text[:method.start()] + patched_body + smali_text[method.end():]
+
+
+def patch_cutout_mode_smali(smali_text: str) -> str:
+    """Use AIR's supported short-edges cutout mode without changing its signed descriptor."""
+    method = re.search(
+        r"(?ms)^\.method public static displayCutoutMode\(\)Ljava/lang/String;\n.*?^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("AIRRuntimeCheck.displayCutoutMode() not found")
+    body = method.group()
+    if 'const-string v0, "shortEdges"' in body:
+        return smali_text
+    if "m_displayCutoutMode" not in body:
+        raise SystemExit("AIR display cutout mode getter has an unexpected implementation")
+    patched_body = (
+        ".method public static displayCutoutMode()Ljava/lang/String;\n"
+        "    .registers 1\n\n"
+        '    const-string v0, "shortEdges"\n\n'
+        "    return-object v0\n"
+        ".end method"
+    )
+    return smali_text[:method.start()] + patched_body + smali_text[method.end():]
+
+
+def patch_window_insets_panning_smali(smali_text: str) -> str:
+    """Only register window panning from onApplyWindowInsets when the IME inset is positive."""
+    method = re.search(
+        r"(?ms)^\.method public onApplyWindowInsets\(Landroid/view/View;Landroid/view/WindowInsets;\)Landroid/view/WindowInsets;\n"
+        r"(.*?)"
+        r"^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("AndroidActivityWrapper$4.onApplyWindowInsets() not found")
+
+    body = method.group(1)
+    ime_type_call = "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$2()I"
+    nav_type_call = "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$3()I"
+    math_max_call = "Ljava/lang/Math;->max(II)I"
+    register_pan_call = "Lcom/adobe/air/Entrypoints;->registerPanningCallback("
+
+    if (
+        ime_type_call in body
+        and re.search(r"^\s+if-lez p1, :\w+\s*$", body, re.M)
+        and register_pan_call in body
+        and nav_type_call not in body
+        and math_max_call not in body
+    ):
+        return smali_text
+
+    insets_block = re.search(
+        r"(?ms)"
+        r"    invoke-static \{\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$2\(\)I\s+"
+        r"move-result p1\s+"
+        r"invoke-static \{p2, p1\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\(Landroid/view/WindowInsets;I\)Landroid/graphics/Insets;\s+"
+        r"move-result-object p1\s+"
+        r"(?:\.line \d+\s+)?"
+        r"invoke-static \{\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$3\(\)I\s+"
+        r"move-result v0\s+"
+        r"invoke-static \{p2, v0\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\(Landroid/view/WindowInsets;I\)Landroid/graphics/Insets;\s+"
+        r"move-result-object v0\s+"
+        r"(?:\.line \d+\s+)?"
+        r"invoke-static \{p1\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$3\(Landroid/graphics/Insets;\)I\s+"
+        r"move-result p1\s+"
+        r"invoke-static \{v0\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$3\(Landroid/graphics/Insets;\)I\s+"
+        r"move-result v0\s+"
+        r"invoke-static \{p1, v0\}, Ljava/lang/Math;->max\(II\)I\s+"
+        r"move-result p1\s+"
+        r"(?:\.line \d+\s+)?"
+        r"(?P<pan>new-instance v0, Lcom/adobe/air/PanEventData;.*?"
+        r"invoke-static \{v1, v0, p1\}, Lcom/adobe/air/Entrypoints;->registerPanningCallback\(ILcom/adobe/air/PanEventData;Landroid/os/Handler;\)Z)\s+"
+        r"return-object p2",
+        body,
+    )
+    if not insets_block:
+        raise SystemExit("onApplyWindowInsets() has an unexpected implementation")
+
+    ime_only = (
+        "    invoke-static {}, Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$2()I\n\n"
+        "    move-result p1\n\n"
+        "    invoke-static {p2, p1}, Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m(Landroid/view/WindowInsets;I)Landroid/graphics/Insets;\n\n"
+        "    move-result-object p1\n\n"
+        "    invoke-static {p1}, Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$3(Landroid/graphics/Insets;)I\n\n"
+        "    move-result p1\n\n"
+        "    if-lez p1, :pscc_no_ime_pan\n\n"
+        f"    {insets_block.group('pan')}\n\n"
+        "    :pscc_no_ime_pan\n"
+        "    return-object p2"
+    )
+    patched_body = body[:insets_block.start()] + ime_only + body[insets_block.end():]
+    patched = (
+        ".method public onApplyWindowInsets(Landroid/view/View;Landroid/view/WindowInsets;)Landroid/view/WindowInsets;\n"
+        + patched_body
+        + ".end method"
+    )
+    return smali_text[:method.start()] + patched + smali_text[method.end():]
+
+
 def disassemble(baksmali: pathlib.Path, dex: pathlib.Path, out: pathlib.Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -202,34 +321,72 @@ def main() -> None:
         if not surface_view.is_file():
             raise SystemExit(f"{SURFACE_VIEW} not found in {dex_patch['entry']}")
         original_text = surface_view.read_text()
-        fixed_text = patch_surface_changed_smali(original_text)
-        if fixed_text == original_text:
-            print("bundle already carries the navigation bar fix; nothing to do")
+        fixed_surface = patch_surface_changed_smali(original_text)
+        surface_view.write_text(fixed_surface)
+        fullscreen_view = tree / FULLSCREEN_RUNNABLE
+        if not fullscreen_view.is_file():
+            raise SystemExit(f"{FULLSCREEN_RUNNABLE} not found in {dex_patch['entry']}")
+        original_fullscreen = fullscreen_view.read_text()
+        fixed_fullscreen = patch_fullscreen_smali(original_fullscreen)
+        fullscreen_view.write_text(fixed_fullscreen)
+        runtime_check = tree / AIR_RUNTIME_CHECK
+        if not runtime_check.is_file():
+            raise SystemExit(f"{AIR_RUNTIME_CHECK} not found in {dex_patch['entry']}")
+        original_runtime_check = runtime_check.read_text()
+        fixed_runtime_check = patch_cutout_mode_smali(original_runtime_check)
+        runtime_check.write_text(fixed_runtime_check)
+        activity_insets = tree / ACTIVITY_WRAPPER_INSETS
+        if not activity_insets.is_file():
+            raise SystemExit(f"{ACTIVITY_WRAPPER_INSETS} not found in {dex_patch['entry']}")
+        original_activity_insets = activity_insets.read_text()
+        fixed_activity_insets = patch_window_insets_panning_smali(original_activity_insets)
+        activity_insets.write_text(fixed_activity_insets)
+
+        if (
+            fixed_surface == original_text
+            and fixed_fullscreen == original_fullscreen
+            and fixed_runtime_check == original_runtime_check
+            and fixed_activity_insets == original_activity_insets
+        ):
+            fixed_bytes = current_dex
+            delta = payload[patch_name]
+        else:
+            fixed_dex = work / f"fixed-{dex_patch['entry']}"
+            assemble(smali, tree, fixed_dex)
+
+            # Reassembly must preserve every class outside the four intended AIR classes.
+            check_tree = work / "smali-check"
+            disassemble(baksmali, fixed_dex, check_tree)
+            if patch_surface_changed_smali((check_tree / SURFACE_VIEW).read_text()) != (check_tree / SURFACE_VIEW).read_text():
+                raise SystemExit("re-assembled DEX still needs the insets fix")
+            if patch_fullscreen_smali((check_tree / FULLSCREEN_RUNNABLE).read_text()) != (check_tree / FULLSCREEN_RUNNABLE).read_text():
+                raise SystemExit("re-assembled DEX still needs the fullscreen fix")
+            if patch_cutout_mode_smali((check_tree / AIR_RUNTIME_CHECK).read_text()) != (check_tree / AIR_RUNTIME_CHECK).read_text():
+                raise SystemExit("re-assembled DEX still needs the cutout mode fix")
+            if patch_window_insets_panning_smali((check_tree / ACTIVITY_WRAPPER_INSETS).read_text()) != (check_tree / ACTIVITY_WRAPPER_INSETS).read_text():
+                raise SystemExit("re-assembled DEX still needs the window insets panning fix")
+            intended = {SURFACE_VIEW, FULLSCREEN_RUNNABLE, AIR_RUNTIME_CHECK, ACTIVITY_WRAPPER_INSETS}
+            changed = [
+                path.relative_to(tree).as_posix()
+                for path in tree.rglob("*.smali")
+                if path.relative_to(tree).as_posix() not in intended
+                and (check_tree / path.relative_to(tree)).read_bytes() != path.read_bytes()
+            ]
+            if changed:
+                raise SystemExit(f"re-assembly changed unrelated classes: {sorted(changed)[:5]}")
+
+            fixed_bytes = fixed_dex.read_bytes()
+            delta = bsdiff4.diff(shell_dex, fixed_bytes)
+            if bsdiff4.patch(shell_dex, delta) != fixed_bytes:
+                raise SystemExit("regenerated delta does not reproduce the patched DEX")
+
+    if fixed_bytes == current_dex:
+        if args.output is None:
+            print("bundle already carries the surfaceChanged, fullscreen, cutout and window-insets panning fixes; nothing to do")
             return
-
-        surface_view.write_text(fixed_text)
-        fixed_dex = work / f"fixed-{dex_patch['entry']}"
-        assemble(smali, tree, fixed_dex)
-
-        # The patched tree must be stable: disassembling the new DEX and patching it again
-        # has to be a no-op, and only AIRWindowSurfaceView may differ from the input.
-        check_tree = work / "smali-check"
-        disassemble(baksmali, fixed_dex, check_tree)
-        if patch_surface_changed_smali((check_tree / SURFACE_VIEW).read_text()) != (check_tree / SURFACE_VIEW).read_text():
-            raise SystemExit("re-assembled DEX still needs the fix")
-        changed = [
-            path.relative_to(tree).as_posix()
-            for path in tree.rglob("*.smali")
-            if path.relative_to(tree).as_posix() != SURFACE_VIEW
-            and (check_tree / path.relative_to(tree)).read_bytes() != path.read_bytes()
-        ]
-        if changed:
-            raise SystemExit(f"re-assembly changed unrelated classes: {sorted(changed)[:5]}")
-
-        fixed_bytes = fixed_dex.read_bytes()
-        delta = bsdiff4.diff(shell_dex, fixed_bytes)
-        if bsdiff4.patch(shell_dex, delta) != fixed_bytes:
-            raise SystemExit("regenerated delta does not reproduce the patched DEX")
+        args.output.write_bytes(args.bundle.read_bytes())
+        print(f"bundle already patched; copied unchanged to {args.output}")
+        return
 
     dex_patch["outputSha256"] = sha256(fixed_bytes)
     updated_manifest = json.dumps(manifest, indent=2).encode()
@@ -255,6 +412,7 @@ def main() -> None:
     print(f"  {dex_patch['entry']}: {sha256(current_dex)} -> {sha256(fixed_bytes)}")
     print(f"  {patch_name}: {len(payload[patch_name])} -> {len(delta)} bytes")
     print(f"  manifest output hash updated")
+    print(f"  surfaceChanged, fullscreen, cutout mode and window-insets panning fixes: applied in AIR DEX")
 
 
 if __name__ == "__main__":

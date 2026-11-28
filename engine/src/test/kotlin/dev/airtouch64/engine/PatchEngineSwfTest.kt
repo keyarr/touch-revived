@@ -2,6 +2,7 @@ package dev.airtouch64.engine
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
@@ -42,5 +43,19 @@ class PatchEngineSwfTest {
                 operation = "local-transform-v1",
             ), emptyMap())
         }
+    }
+
+    @Test
+    fun appliesAuditedLocalTransformV1WhenFixtureIsProvided() {
+        val path = System.getenv("AT64_SOURCE_SWF")
+        assumeTrue(!path.isNullOrBlank())
+        val source = File(path!!).readBytes()
+        val expectedOutputHash = "496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5"
+        val result = applySwfOperation(source, 3, SwfPatch(
+            sourceSha256 = "d941eab1489b086fadeddfa921d0ffd031a69113b058e81482732c9641664f21",
+            resultSha256 = expectedOutputHash,
+            operation = "local-transform-v1",
+        ), emptyMap())
+        assertEquals(expectedOutputHash, PatchEngine.sha256(result))
     }
 }

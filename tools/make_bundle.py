@@ -119,7 +119,14 @@ def main() -> None:
     )
     parser.add_argument("--name", default="PS Touch Revived ARM64")
     parser.add_argument("--version", default="1.0.0")
+    parser.add_argument("--package-name", default=None)
     args = parser.parse_args()
+
+    if args.package_name is not None:
+        if len(args.package_name.encode("utf-16-le")) // 2 > 127:
+            raise SystemExit("invalid --package-name: exceeds 127 UTF-16 code units")
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+", args.package_name):
+            raise SystemExit(f"invalid --package-name: {args.package_name}")
 
     base = read_zip(args.base)
     final = read_zip(args.final)
@@ -265,6 +272,8 @@ def main() -> None:
             {"id": "sign", "name": "Assinar", "description": "Assina com a chave do manager e verifica."},
         ],
     }
+    if args.package_name is not None:
+        manifest["packageName"] = args.package_name
 
     # Self check: shell + source resources + overrides + deltas + patched SWF + libs must
     # reproduce the final APK entry for entry.

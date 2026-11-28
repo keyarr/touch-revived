@@ -16,6 +16,7 @@ data class BundleManifest(
     val resourceTransforms: List<ResourceTransform> = emptyList(),
     val resourceOverrides: List<BundleEntry> = emptyList(),
     val steps: List<PatchStepInfo> = emptyList(),
+    val packageName: String? = null,
 )
 
 @Serializable
@@ -25,6 +26,7 @@ data class BundleHeader(
     val version: String,
     val source: SourceSpec,
     val steps: List<PatchStepInfo> = emptyList(),
+    val packageName: String? = null,
 )
 
 @Serializable
