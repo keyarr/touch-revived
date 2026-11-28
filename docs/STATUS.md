@@ -34,18 +34,18 @@ The signing key is stored in the app's private files and is removed when the app
 
 ## Build and run
 
-The Gradle wrapper uses Gradle 8.13. The project targets Java 17 bytecode; Java 21 is required as the Gradle runtime (Java 25 breaks Gradle 8.13, and `/usr/lib/jvm/java-21-openjdk` is empty on this host—use SDKMAN JDK 21 such as `/home/erick/.sdkman/candidates/java/21.0.11-tem`).
+The Gradle wrapper uses Gradle 8.13. The project targets Java 17 bytecode; Java 21 is required as the Gradle runtime (Java 25 breaks Gradle 8.13, and `/usr/lib/jvm/java-21-openjdk` may be empty on some hosts—use a JDK 21 installation such as `$HOME/.sdkman/candidates/java/<jdk-21>`).
 
 Build the debug app:
 
 ```sh
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :app:assembleDebug
+JAVA_HOME=<path-to-jdk-21> ./gradlew :app:assembleDebug
 ```
 
 Run the host patcher with a supported source APK and an `.at64` bundle:
 
 ```sh
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :engine:run --args="SOURCE.apk BUNDLE.at64 build/out.apk build/test-keys"
+JAVA_HOME=<path-to-jdk-21> ./gradlew :engine:run --args="SOURCE.apk BUNDLE.at64 build/out.apk build/test-keys"
 ```
 
 Pass `--package-name <pkg>` (or `--package-name=<pkg>`) in `--args` to override the output APK package name; the positional `<source.apk> <bundle.at64> <output.apk> [key-directory]` form stays unchanged.
@@ -54,7 +54,7 @@ Run the Android instrumentation test. It uses the embedded bundle and expects th
 
 ```sh
 adb push SOURCE.apk /data/local/tmp/pstouch-source.apk
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :app:connectedDebugAndroidTest
+JAVA_HOME=<path-to-jdk-21> ./gradlew :app:connectedDebugAndroidTest
 ```
 
 The release build reads signing values from an untracked `keystore.properties` file or the `AIRTOUCH_RELEASE_*` environment variables. See `keystore.properties.example`. Without release signing configured, the release APK is unsigned.
@@ -83,7 +83,7 @@ Recorded from the latest validation run:
 - `python3 -m unittest discover -s tools`, `:engine:test` and `:app:assembleDebug` passed.
 - A previous build's full patch pipeline, signing and verification passed on a Galaxy S24 Ultra running Android 16; that device check predates the resource transformation bundle.
 
-The current embedded bundle is `app/src/main/assets/bundle.at64`.
+The current embedded bundles are `app/src/main/assets/bundle.at64` (1.3.7) and `app/src/main/assets/bundle-1.7.7.at64` (1.7.7).
 
 ## Canvas touch offset with system navigation
 

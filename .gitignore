@@ -13,3 +13,5 @@ keystore.properties
 bundle.zip
 bundle.at64
 *.enc
+__pycache__/
+*.pyc

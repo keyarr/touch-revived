@@ -1,4 +1,5 @@
 import pathlib
+import re
 import sys
 import unittest
 
@@ -170,13 +171,25 @@ class PatchBundleDexTest(unittest.TestCase):
     def test_patch_window_insets_panning_smali_gates_on_ime_only(self) -> None:
         patched = patch_window_insets_panning_smali(WINDOW_INSETS_SNIPPET)
         self.assertIn(".registers 6", patched)
-        self.assertIn("m$2()I", patched)
-        self.assertIn("if-lez p1, :pscc_no_ime_pan", patched)
-        self.assertIn(":pscc_no_ime_pan\n    return-object p2", patched)
-        self.assertIn("Lcom/adobe/air/PanEventData;", patched)
-        self.assertIn("Entrypoints;->registerPanningCallback(", patched)
         self.assertNotIn("m$3()I", patched)
         self.assertNotIn("Ljava/lang/Math;->max(II)I", patched)
+
+        order_markers = [
+            "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$2()I",
+            "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$3(Landroid/graphics/Insets;)I",
+            "move-result p1",
+            "if-lez p1, :pscc_no_ime_pan",
+            "Lcom/adobe/air/PanEventData;-><init>(Lcom/adobe/air/AIRWindowSurfaceView;II)V",
+            "const/4 p1, 0x0",
+            ":pscc_no_ime_pan",
+            "return-object p2",
+        ]
+        pos = -1
+        for marker in order_markers:
+            next_pos = patched.find(marker, pos + 1)
+            self.assertNotEqual(next_pos, -1, f"missing or out-of-order marker: {marker}")
+            pos = next_pos
+        self.assertRegex(patched, r":pscc_no_ime_pan\s+return-object p2")
 
         # Idempotent on direct re-run and after baksmali renames the label to a numeric cond_28.
         self.assertEqual(patched, patch_window_insets_panning_smali(patched))
@@ -193,6 +206,10 @@ class PatchBundleDexTest(unittest.TestCase):
                 "    return-object p2\n"
                 ".end method\n"
             )
+        patched = patch_window_insets_panning_smali(WINDOW_INSETS_SNIPPET)
+        mismatched_label = patched.replace(":pscc_no_ime_pan\n    return-object p2", ":other_label\n    return-object p2")
+        with self.assertRaises(SystemExit):
+            patch_window_insets_panning_smali(mismatched_label)
 
     def test_patch_fullscreen_smali(self) -> None:
         patched = patch_fullscreen_smali(FULLSCREEN_SNIPPET)
@@ -201,11 +218,29 @@ class PatchBundleDexTest(unittest.TestCase):
         self.assertNotIn("Landroid/os/Build;->MANUFACTURER", patched)
         self.assertEqual(patched, patch_fullscreen_smali(patched))
 
+    def test_patch_fullscreen_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_fullscreen_smali(".class Lcom/adobe/air/AIRWindowSurfaceView$4;\n")
+        with self.assertRaises(SystemExit):
+            patch_fullscreen_smali(".method public run()V\n    .registers 1\n    return-void\n.end method\n")
+
     def test_patch_cutout_mode_smali(self) -> None:
         patched = patch_cutout_mode_smali(CUTOUT_SNIPPET)
         self.assertIn('const-string v0, "shortEdges"', patched)
         self.assertNotIn("m_displayCutoutMode", patched)
         self.assertEqual(patched, patch_cutout_mode_smali(patched))
+
+    def test_patch_cutout_mode_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_cutout_mode_smali(".class public Lcom/harman/services/AIRRuntimeCheck;\n")
+        with self.assertRaises(SystemExit):
+            patch_cutout_mode_smali(
+                ".method public static displayCutoutMode()Ljava/lang/String;\n"
+                "    .registers 1\n"
+                "    const/4 v0, 0x0\n"
+                "    return-object v0\n"
+                ".end method\n"
+            )
 
     def test_patch_surface_changed_smali(self) -> None:
         patched = patch_surface_changed_smali(SURFACE_CHANGED_SNIPPET)
@@ -213,6 +248,17 @@ class PatchBundleDexTest(unittest.TestCase):
         self.assertIn("->getRootWindowInsets()", patched)
         self.assertIn(":pscc_ime_absent", patched)
         self.assertEqual(patched, patch_surface_changed_smali(patched))
+
+    def test_patch_surface_changed_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_surface_changed_smali(".class public Lcom/adobe/air/AIRWindowSurfaceView;\n")
+        with self.assertRaises(SystemExit):
+            patch_surface_changed_smali(
+                ".method public surfaceChanged(Landroid/view/SurfaceHolder;III)V\n"
+                "    .registers 5\n"
+                "    return-void\n"
+                ".end method\n"
+            )
 
 
 if __name__ == "__main__":

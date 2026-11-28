@@ -194,15 +194,26 @@ def patch_window_insets_panning_smali(smali_text: str) -> str:
         raise SystemExit("AndroidActivityWrapper$4.onApplyWindowInsets() not found")
 
     body = method.group(1)
-    ime_type_call = "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$2()I"
     nav_type_call = "Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m$3()I"
     math_max_call = "Ljava/lang/Math;->max(II)I"
-    register_pan_call = "Lcom/adobe/air/Entrypoints;->registerPanningCallback("
 
+    already_patched = re.search(
+        r"(?ms)"
+        r"    invoke-static \{\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$2\(\)I\s+"
+        r"move-result p1\s+"
+        r"invoke-static \{p2, p1\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\(Landroid/view/WindowInsets;I\)Landroid/graphics/Insets;\s+"
+        r"move-result-object p1\s+"
+        r"invoke-static \{p1\}, Lcom/adobe/air/AIRFileUtils\$\$ExternalSyntheticApiModelOutline0;->m\$3\(Landroid/graphics/Insets;\)I\s+"
+        r"move-result p1\s+"
+        r"if-lez p1, :(?P<lbl>\w+)\s+"
+        r"new-instance v0, Lcom/adobe/air/PanEventData;.*?"
+        r"invoke-static \{v1, v0, p1\}, Lcom/adobe/air/Entrypoints;->registerPanningCallback\(ILcom/adobe/air/PanEventData;Landroid/os/Handler;\)Z\s+"
+        r":(?P=lbl)\s+"
+        r"return-object p2",
+        body,
+    )
     if (
-        ime_type_call in body
-        and re.search(r"^\s+if-lez p1, :\w+\s*$", body, re.M)
-        and register_pan_call in body
+        already_patched
         and nav_type_call not in body
         and math_max_call not in body
     ):
