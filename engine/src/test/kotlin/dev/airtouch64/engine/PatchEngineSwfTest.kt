@@ -26,7 +26,7 @@ class PatchEngineSwfTest {
             applySwfOperation(source, 3, SwfPatch(
                 sourceSha256 = PatchEngine.sha256(source),
                 resultSha256 = "unused",
-                operation = "local-transform-v2",
+                operation = "local-transform-v99",
             ), emptyMap())
         }
     }
@@ -55,6 +55,20 @@ class PatchEngineSwfTest {
             sourceSha256 = "d941eab1489b086fadeddfa921d0ffd031a69113b058e81482732c9641664f21",
             resultSha256 = expectedOutputHash,
             operation = "local-transform-v1",
+        ), emptyMap())
+        assertEquals(expectedOutputHash, PatchEngine.sha256(result))
+    }
+
+    @Test
+    fun appliesAuditedLocalTransformV2WhenFixtureIsProvided() {
+        val path = System.getenv("AT64_SOURCE_SWF")
+        assumeTrue(!path.isNullOrBlank())
+        val source = File(path!!).readBytes()
+        val expectedOutputHash = "7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830"
+        val result = applySwfOperation(source, 3, SwfPatch(
+            sourceSha256 = "d941eab1489b086fadeddfa921d0ffd031a69113b058e81482732c9641664f21",
+            resultSha256 = expectedOutputHash,
+            operation = "local-transform-v2",
         ), emptyMap())
         assertEquals(expectedOutputHash, PatchEngine.sha256(result))
     }

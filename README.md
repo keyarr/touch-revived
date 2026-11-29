@@ -8,7 +8,7 @@ Air Touch 64 turns a supported Photoshop Touch APK into an ARM64 build for moder
 
 ## How it works
 
-Choose the supported Photoshop Touch APK. The app checks its SHA-256 and required files against the embedded patch bundle, applies the SWF, DEX, resource, and ARM64 runtime updates, then assembles and signs the result. No separate bundle download or import is needed.
+Choose the supported Photoshop Touch APK. The app checks its SHA-256 and required files against the embedded patch bundle, applies the SWF, DEX, resource, and ARM64 runtime updates, then assembles and signs the result. No separate bundle download or import is needed. The AIR license is tied to the exact bytes of the patched SWF and is carried in the bundle, so the generated APK gets the license matching its SWF.
 
 Only the source variant listed in the bundle is supported. Other regional releases, repackaged APKs, or files with a different hash are rejected. The original APK is not included. The app links to third-party download pages, but does not host or verify their downloads in advance.
 
@@ -56,6 +56,15 @@ The Android instrumentation test runs the full patch pipeline on a connected dev
 adb push SOURCE.apk /data/local/tmp/pstouch-source.apk
 ./gradlew :app:connectedDebugAndroidTest
 ```
+
+For a quick visual check of the patched APK, use an x86_64 AVD with NDK translation, for example `at64-api35` (API 35 `google_apis`, Android 15). Such a system image runs the patched arm64-v8a APKs because it sets `ro.dalvik.vm.native.bridge=libndk_translation.so` and includes `arm64-v8a` in `ro.product.cpu.abilist`. Verify both on the running AVD:
+
+```sh
+adb shell getprop ro.dalvik.vm.native.bridge
+adb shell getprop ro.product.cpu.abilist
+```
+
+Do not try to boot an arm64 system image on an x86_64 host: QEMU2 (emulator 37.2.13) reports "Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host". It still runs arm64 apps through NDK translation, so the x86_64 AVD is enough for testing. Do not confuse the patched APK with the upstream PS Touch Revived that may already be installed on the AVD: that build uses package `air.org.psccrevived.pstouch` and does not contain the AT64 fix. The APK produced by Air Touch 64 uses package `air.org.psccrevived.pstouch177`.
 
 ## Host patcher
 

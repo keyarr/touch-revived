@@ -2,6 +2,7 @@ package dev.airtouch64.engine
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -15,6 +16,9 @@ class AbcFileTest {
     fun rejectsUnsupportedCompositeTransformInput() {
         assertFailsWith<IllegalArgumentException> {
             SwfTransformations.patchStartupSyncBrushAndPaint(byteArrayOf())
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SwfTransformations.patchStartupSyncBrushPaintAndResize(byteArrayOf())
         }
     }
 
@@ -55,6 +59,22 @@ class AbcFileTest {
         assertEquals(1, withException.methodBody(0)!!.exceptions.size)
         assertFailsWith<IllegalArgumentException> {
             withException.replaceMethodCode(0, byteArrayOf(0x47, 0x47))
+        }
+        var abc2 = AbcFile.parse(base).appendMethod(AbcFile.MethodInfo(0, emptyList(), 0, 0)).first
+        abc2 = abc2.appendMethodBody(0, 0, 1, 0, 0, byteArrayOf(0x02, 0x02, 0x47))
+        val body2 = abc2.methodBody(0)!!
+        val withException2 = AbcFile.parse(abc2.rewriteSections(listOf(
+            AbcFile.SectionEdit(6, body2.codeOffset + body2.codeLength - bodySectionStart, byteArrayOf(0), exceptionTable),
+        )))
+        val extended = withException2.replaceMethodCode(
+            0,
+            byteArrayOf(0x02, 0x02, 0x02, 0x47),
+            preservedPrefixLength = 2,
+        )
+        assertContentEquals(byteArrayOf(0x02, 0x02, 0x02, 0x47), extended.methodCode(0))
+        assertEquals(withException2.methodBody(0)!!.exceptions, extended.methodBody(0)!!.exceptions)
+        assertFailsWith<IllegalArgumentException> {
+            withException2.replaceMethodCode(0, byteArrayOf(0x03, 0x02, 0x02, 0x47), preservedPrefixLength = 2)
         }
     }
 
@@ -360,6 +380,186 @@ class AbcFileTest {
                 containsSlice(unAuditedFinalizeCode, byteArrayOf(0x4F) + writeU30Bytes(idx) + byteArrayOf(0x00))
             },
         )
+    }
+
+    @Test
+    fun injectsInitialResizeDispatchAndStaysIdempotentAcrossSourceApks() {
+        val apks = listOf(
+            "air.com.adobe.pstouchphone_1.3.7-1003007_minAPI14(armeabi-v7a)(240,320,480,560,640dpi)_apkmirror.com.apk",
+            "air.com.adobe.pstouch_1.7.7-1007007_minAPI12(armeabi-v7a)(nodpi)_apkmirror.com.apk",
+        ).mapNotNull { name ->
+            listOf(File(name), File("..", name)).firstOrNull { it.isFile }
+        }
+        assumeTrue(apks.size == 2)
+
+        for (apk in apks) {
+            val sourceSwf = ZipFile(apk).use { zip ->
+                zip.getInputStream(zip.getEntry("assets/TTPixel.swf")).use { it.readBytes() }
+            }
+            val patched = SwfTransformations.patchInitialResizeDispatch(sourceSwf)
+            assertContentEquals(patched, SwfTransformations.patchInitialResizeDispatch(sourceSwf))
+            assertContentEquals(patched, SwfTransformations.patchInitialResizeDispatch(patched))
+
+            fun parseIinit(swf: ByteArray): Pair<AbcFile, AbcFile.MethodBody> {
+                val payload = Swf.tags(swf).single { it.type == 82 }.payload
+                val start = (4 until payload.size).first { payload[it] == 0.toByte() } + 1
+                val abc = AbcFile.parse(payload.copyOfRange(start, payload.size))
+                val ttPixel = abc.classes.single { abc.qualifiedName(it.nameIndex) == "TTPixel" }
+                return abc to abc.methodBody(ttPixel.instanceInitializer)!!
+            }
+
+            val (sourceAbc, sourceBody) = parseIinit(sourceSwf)
+            val (patchedAbc, patchedBody) = parseIinit(patched)
+            assertEquals(sourceAbc.poolCounts, patchedAbc.poolCounts)
+            assertTrue(patchedBody.maxStack >= 3)
+            assertEquals(sourceBody.exceptions, patchedBody.exceptions)
+            val sourceCode = sourceAbc.methodCode(sourceBody.methodIndex)!!
+            val patchedCode = patchedAbc.methodCode(patchedBody.methodIndex)!!
+            assertTrue(patchedCode.size > sourceCode.size)
+            assertEquals(0x47.toByte(), patchedCode.last())
+            assertContentEquals(patchedAbc.serialize(), AbcFile.parse(patchedAbc.serialize()).serialize())
+        }
+
+        val swf137 = ZipFile(apks[0]).use { zip ->
+            zip.getInputStream(zip.getEntry("assets/TTPixel.swf")).use { it.readBytes() }
+        }
+        val v2 = SwfTransformations.patchStartupSyncBrushPaintAndResize(swf137)
+        assertEquals(
+            "7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830",
+            PatchEngine.sha256(v2),
+        )
+        assertContentEquals(v2, SwfTransformations.patchInitialResizeDispatch(v2))
+    }
+
+    @Test
+    fun injectsResizeDispatchIntoMinimalSyntheticIinit() {
+        val source = syntheticTTPixelSwf()
+        val patched = SwfTransformations.patchInitialResizeDispatch(source)
+
+        fun parseIinit(raw: ByteArray): Pair<AbcFile, AbcFile.MethodBody> {
+            val payload = Swf.tags(raw).single { it.type == 82 }.payload
+            val start = (4 until payload.size).first { payload[it] == 0.toByte() } + 1
+            val abc = AbcFile.parse(payload.copyOfRange(start, payload.size))
+            val ttPixel = abc.classes.single { abc.qualifiedName(it.nameIndex) == "TTPixel" }
+            return abc to abc.methodBody(ttPixel.instanceInitializer)!!
+        }
+
+        val (sourceAbc, sourceBody) = parseIinit(source)
+        val (abc, body) = parseIinit(patched)
+        assertEquals(sourceAbc.poolCounts, abc.poolCounts)
+        assertEquals(3, body.maxStack)
+        assertEquals(sourceBody.exceptions, body.exceptions)
+
+        fun index(name: String, qualified: String? = null): Int = abc.multinameIndices(name).single { idx ->
+            if (qualified != null) {
+                abc.qualifiedName(idx) == qualified
+            } else {
+                val namespace = abc.namespaceIndex(idx)?.let { abc.namespaceInfo(it) }
+                namespace?.kind == 0x16 && namespace.name.isEmpty()
+            }
+        }
+        val stage = index("stage")
+        val event = index("Event", "flash.events::Event")
+        val resize = index("RESIZE")
+        val dispatch = index("dispatchEvent")
+        val cabDriverAir = index("CABDriverAIR", "com.adobe.cab.driver.air::CABDriverAIR")
+        val startName = index("start")
+
+        val snippet = byteArrayOf(0x60) + writeU30Bytes(stage) +
+            byteArrayOf(0x5D) + writeU30Bytes(event) +
+            byteArrayOf(0x60) + writeU30Bytes(event) +
+            byteArrayOf(0x66) + writeU30Bytes(resize) +
+            byteArrayOf(0x4A) + writeU30Bytes(event) + byteArrayOf(1) +
+            byteArrayOf(0x4F) + writeU30Bytes(dispatch) + byteArrayOf(1)
+        val startCall = byteArrayOf(0x4F) + writeU30Bytes(startName) + byteArrayOf(2)
+        val cabDriverAirGet = byteArrayOf(0x60) + writeU30Bytes(cabDriverAir)
+        assertContentEquals(
+            cabDriverAirGet + startCall + byteArrayOf(0x47),
+            sourceAbc.methodCode(sourceBody.methodIndex),
+        )
+        assertContentEquals(
+            cabDriverAirGet + startCall + snippet + byteArrayOf(0x47),
+            abc.methodCode(body.methodIndex),
+        )
+        assertContentEquals(patched, SwfTransformations.patchInitialResizeDispatch(patched))
+    }
+
+    private fun syntheticTTPixelSwf(): ByteArray {
+        val strings = listOf(
+            "TTPixel", "iinit", "stage", "Event", "RESIZE", "dispatchEvent",
+            "CABDriverAIR", "start", "flash.events", "com.adobe.cab.driver.air",
+        )
+        val abc = ByteArrayOutputStream().also { out ->
+            out.write(byteArrayOf(0x10, 0, 0x2E, 0))
+            repeat(3) { writeU30(out, 0) }
+            writeU30(out, strings.size + 1)
+            strings.forEach { value ->
+                val bytes = value.toByteArray(Charsets.UTF_8)
+                writeU30(out, bytes.size)
+                out.write(bytes)
+            }
+            writeU30(out, 4)
+            listOf(0, 9, 10).forEach { nameIndex ->
+                out.write(0x16)
+                writeU30(out, nameIndex)
+            }
+            writeU30(out, 0)
+            writeU30(out, 8)
+            listOf(
+                byteArrayOf(0x07) + writeU30Bytes(1) + writeU30Bytes(1),
+                byteArrayOf(0x07) + writeU30Bytes(1) + writeU30Bytes(3),
+                byteArrayOf(0x07) + writeU30Bytes(2) + writeU30Bytes(4),
+                byteArrayOf(0x07) + writeU30Bytes(1) + writeU30Bytes(5),
+                byteArrayOf(0x07) + writeU30Bytes(1) + writeU30Bytes(6),
+                byteArrayOf(0x07) + writeU30Bytes(3) + writeU30Bytes(7),
+                byteArrayOf(0x07) + writeU30Bytes(1) + writeU30Bytes(8),
+            ).forEach(out::write)
+            writeU30(out, 1)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 2)
+            out.write(0)
+            writeU30(out, 0)
+            writeU30(out, 1)
+            writeU30(out, 1)
+            writeU30(out, 0)
+            out.write(0)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 0)
+            writeU30(out, 1)
+            writeU30(out, 0)
+            writeU30(out, 3)
+            writeU30(out, 1)
+            writeU30(out, 0)
+            writeU30(out, 1)
+            val code = byteArrayOf(0x60) + writeU30Bytes(6) +
+                byteArrayOf(0x4F) + writeU30Bytes(7) + byteArrayOf(2) +
+                byteArrayOf(0x47)
+            writeU30(out, code.size)
+            out.write(code)
+            writeU30(out, 0)
+            writeU30(out, 0)
+        }.toByteArray()
+
+        val payload = "Synth".toByteArray(Charsets.US_ASCII) + byteArrayOf(0) + abc
+        val body = ByteArrayOutputStream().also { out ->
+            out.write(0)
+            out.write(byteArrayOf(0, 24, 1, 0))
+            out.write(byteArrayOf(0xBF.toByte(), 0x14))
+            repeat(4) { shift -> out.write((payload.size ushr (shift * 8)) and 0xFF) }
+            out.write(payload)
+            out.write(byteArrayOf(0, 0))
+        }.toByteArray()
+        return ByteArrayOutputStream().also { out ->
+            out.write("FWS".toByteArray(Charsets.US_ASCII))
+            out.write(10)
+            repeat(4) { shift -> out.write(((body.size + 8) ushr (shift * 8)) and 0xFF) }
+            out.write(body)
+        }.toByteArray()
     }
 
     private fun containsSlice(haystack: ByteArray, needle: ByteArray): Boolean {

@@ -11,6 +11,7 @@ object SwfTransformations {
     )
     private const val supportedTransformInputHash = "d941eab1489b086fadeddfa921d0ffd031a69113b058e81482732c9641664f21"
     private const val supportedTransformOutputHash = "496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5"
+    private const val supportedTransformV2OutputHash = "7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830"
     private val expectedCode = hex("d0 46 86 0a 00 66 81 1c  d0 46 86 0a 00 66 81 1c  66 ce 4c 93 66 a9 69")
     private val replacementCode = hex("60 aa 69 60 94 51 46 af 0a 01 29 20") + ByteArray(11) { 0x02 }
     private const val applicationClass = "com.adobe.ttpixel.app::TTApplication"
@@ -200,6 +201,84 @@ object SwfTransformations {
         ))
         require(sha256(output) == supportedTransformOutputHash) { "Unexpected SWF transformation output" }
         return output
+    }
+
+    fun patchStartupSyncBrushPaintAndResize(raw: ByteArray): ByteArray {
+        require(sha256(raw) == supportedTransformInputHash) { "Unsupported SWF transformation input" }
+        val output = Swf.uncompressed(patchInitialResizeDispatch(patchStartupSyncBrushAndPaint(raw)))
+        require(sha256(output) == supportedTransformV2OutputHash) { "Unexpected SWF v2 transformation output" }
+        return output
+    }
+
+    fun patchInitialResizeDispatch(raw: ByteArray): ByteArray {
+        val doAbc = Swf.tags(raw).single { it.type == 82 }.payload
+        val start = abcStart(doAbc)
+        val abc = AbcFile.parse(doAbc.copyOfRange(start, doAbc.size))
+        val ttPixelClass = abc.classes.singleOrNull { abc.qualifiedName(it.nameIndex) == "TTPixel" }
+            ?: throw IllegalArgumentException("Expected one class TTPixel")
+        val iinit = ttPixelClass.instanceInitializer
+        val body = abc.methodBody(iinit)
+            ?: throw IllegalArgumentException("TTPixel::iinit has no body")
+        require(body.maxStack >= 3) { "TTPixel::iinit maxStack (${body.maxStack}) < 3" }
+        val code = abc.methodCode(iinit)
+            ?: throw IllegalArgumentException("TTPixel::iinit has no code")
+        require(code.isNotEmpty() && byteAt(code, code.size - 1) == 0x47) {
+            "TTPixel::iinit does not end with returnvoid"
+        }
+        val insertOffset = code.size - 1
+        require(body.exceptions.all { it.from < insertOffset && it.to < insertOffset && it.target < insertOffset }) {
+            "TTPixel::iinit has exception handler reaching returnvoid"
+        }
+
+        val stageName = publicQName(abc, "stage")
+        val eventClass = abc.multinameIndices("Event").single { abc.qualifiedName(it) == "flash.events::Event" }
+        val resizeName = publicQName(abc, "RESIZE")
+        val dispatchEventName = publicQName(abc, "dispatchEvent")
+        val cabDriverAirClass = abc.multinameIndices("CABDriverAIR").single {
+            abc.qualifiedName(it) == "com.adobe.cab.driver.air::CABDriverAIR"
+        }
+        val startName = publicQName(abc, "start")
+
+        val snippet = CodeBuilder().apply {
+            operand(0x60, stageName)
+            operand(0x5D, eventClass)
+            operand(0x60, eventClass)
+            operand(0x66, resizeName)
+            call(0x4A, eventClass, 1)
+            call(0x4F, dispatchEventName, 1)
+        }.build()
+        val expectedStartCall = CodeBuilder().apply {
+            call(0x4F, startName, 2)
+        }.build()
+        val expectedCabDriverGet = CodeBuilder().apply {
+            operand(0x60, cabDriverAirClass)
+        }.build()
+
+        if (insertOffset >= expectedStartCall.size + snippet.size &&
+            code.copyOfRange(insertOffset - snippet.size, insertOffset).contentEquals(snippet) &&
+            code.copyOfRange(insertOffset - snippet.size - expectedStartCall.size, insertOffset - snippet.size)
+                .contentEquals(expectedStartCall)
+        ) {
+            return raw
+        }
+
+        require(
+            insertOffset >= expectedStartCall.size &&
+                code.copyOfRange(insertOffset - expectedStartCall.size, insertOffset).contentEquals(expectedStartCall),
+        ) {
+            "TTPixel::iinit does not end with CABDriverAIR.start(..., ...) before returnvoid"
+        }
+        require(containsSlice(code.copyOfRange(0, insertOffset - expectedStartCall.size), expectedCabDriverGet)) {
+            "TTPixel::iinit does not reference CABDriverAIR before start()"
+        }
+
+        val updatedCode = Avm2Code.insert(
+            code,
+            listOf(Avm2Code.Insertion(insertOffset, snippet, branchTargetsAfter = true)),
+        )
+        val updatedAbc = abc.replaceMethodCode(iinit, updatedCode, preservedPrefixLength = insertOffset)
+        val replacementDoAbc = doAbc.copyOfRange(0, start) + updatedAbc.serialize()
+        return Swf.replaceDoAbc(raw, replacementDoAbc)
     }
 
     fun patchBrushHelper(raw: ByteArray): ByteArray = transformAbcBytes(raw) { abc ->
@@ -428,6 +507,14 @@ object SwfTransformations {
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun containsSlice(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return true
+        for (index in 0..(haystack.size - needle.size)) {
+            if (haystack.copyOfRange(index, index + needle.size).contentEquals(needle)) return true
+        }
+        return false
+    }
 
     private fun hex(value: String): ByteArray = value.trim().split(Regex("\\s+")).map {
         it.toInt(16).toByte()

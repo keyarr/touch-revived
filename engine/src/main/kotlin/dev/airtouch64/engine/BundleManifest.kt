@@ -17,6 +17,7 @@ data class BundleManifest(
     val resourceOverrides: List<BundleEntry> = emptyList(),
     val steps: List<PatchStepInfo> = emptyList(),
     val packageName: String? = null,
+    val airLicense: AirLicense? = null,
 )
 
 @Serializable
@@ -57,6 +58,13 @@ data class DexPatch(
 data class BundleEntry(
     val entry: String,
     val bundlePath: String,
+)
+
+@Serializable
+data class AirLicense(
+    val entry: String,
+    val bundlePath: String,
+    val sha256: String,
 )
 
 @Serializable

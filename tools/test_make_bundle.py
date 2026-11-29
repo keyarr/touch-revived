@@ -10,6 +10,8 @@ import zipfile
 
 from make_bundle import (
     LAUNCHER_ICON_SOURCE_COPIES,
+    LICENSE_BUNDLE_PATH,
+    LICENSE_ENTRY,
     SOURCE_COPIES,
     SUPPORTED_SWF_INPUT_SHA256,
     TRANSFORMED_SWF_SHA256,
@@ -30,7 +32,7 @@ class MakeBundleTest(unittest.TestCase):
         self.assertEqual(SUPPORTED_SWF_INPUT_SHA256, hashlib.sha256(source).hexdigest())
         output = transform_swf(source)
         self.assertEqual(b"FWS", output[:3])
-        self.assertEqual("496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5", hashlib.sha256(output).hexdigest())
+        self.assertEqual("7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830", hashlib.sha256(output).hexdigest())
 
     def create_inputs(
         self,
@@ -90,8 +92,10 @@ class MakeBundleTest(unittest.TestCase):
             "resources.arsc": b"old resources",
             "res/icon.png": b"old icon",
             "shell.bin": b"shell",
+            LICENSE_ENTRY: b"stale air license",
         }
         final = dict(base)
+        final[LICENSE_ENTRY] = b"final air license"
         final["classes.dex"] = b"patched dex"
         final["AndroidManifest.xml"] = b"PS Touch manifest"
         final["resources.arsc"] = b"PS Touch resources"
@@ -168,6 +172,12 @@ class MakeBundleTest(unittest.TestCase):
                 self.assertEqual(b"PS Touch manifest", archive.read("shell/AndroidManifest.xml"))
                 self.assertEqual(b"PS Touch resources", archive.read("shell/resources.arsc"))
                 self.assertEqual(b"PS Touch icon", archive.read("shell/res/icon.png"))
+                license_data = b"final air license"
+                self.assertEqual(license_data, archive.read(LICENSE_BUNDLE_PATH))
+                self.assertEqual(hashlib.sha256(license_data).hexdigest(), manifest["airLicense"]["sha256"])
+                self.assertEqual(LICENSE_ENTRY, manifest["airLicense"]["entry"])
+                self.assertEqual(LICENSE_BUNDLE_PATH, manifest["airLicense"]["bundlePath"])
+                self.assertNotIn(f"shell/{LICENSE_ENTRY}", payload)
 
     def test_copy_launcher_icons_and_v2_resources(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -269,6 +279,26 @@ class MakeBundleTest(unittest.TestCase):
             self.assertIn("resource transformation does not match final APK", result.stderr)
             self.assertFalse(output.exists())
 
+    def test_rejects_final_apk_without_air_license(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            source, base, final = self.create_inputs(directory)
+            with zipfile.ZipFile(final, "r") as zin:
+                entries = {name: zin.read(name) for name in zin.namelist() if name != LICENSE_ENTRY}
+            with zipfile.ZipFile(final, "w") as zout:
+                for name, data in entries.items():
+                    zout.writestr(name, data)
+            output = directory / "bundle.zip"
+            root = pathlib.Path(__file__).resolve().parent.parent
+            result = subprocess.run(
+                ["python3", "tools/make_bundle.py", "--source", str(source), "--base", str(base),
+                 "--final", str(final), "--output", str(output), "--allow-swf-delta"],
+                cwd=root, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("final APK is missing the AIR license", result.stderr)
+            self.assertFalse(output.exists())
+
     def test_optional_package_name_is_written_only_when_provided(self):
         with tempfile.TemporaryDirectory() as temp:
             result, output = self.run_generator(
@@ -305,7 +335,7 @@ class MakeBundleTest(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
                 self.assertEqual(3, manifest["formatVersion"])
-                self.assertEqual("local-transform-v1", manifest["swf"]["operation"])
+                self.assertEqual("local-transform-v2", manifest["swf"]["operation"])
                 self.assertNotIn("patch", manifest["swf"])
                 self.assertNotIn("patches/swf.bdf", archive.namelist())
 
@@ -336,7 +366,7 @@ class MakeBundleTest(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
                 self.assertEqual(3, manifest["formatVersion"])
-                self.assertEqual("local-transform-v1", manifest["swf"]["operation"])
+                self.assertEqual("local-transform-v2", manifest["swf"]["operation"])
                 self.assertEqual(TRANSFORMED_SWF_SHA256, manifest["swf"]["resultSha256"])
                 self.assertNotIn("patches/swf.bdf", archive.namelist())
 

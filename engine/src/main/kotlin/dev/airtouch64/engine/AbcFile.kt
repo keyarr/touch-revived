@@ -296,9 +296,44 @@ class AbcFile private constructor(
         return parse(abc)
     }
 
-    fun replaceMethodCode(methodIndex: Int, replacement: ByteArray): AbcFile {
+    fun replaceMethodCode(methodIndex: Int, replacement: ByteArray): AbcFile =
+        replaceMethodCodeInternal(methodIndex, replacement, preservedPrefixLength = null)
+
+    fun replaceMethodCode(
+        methodIndex: Int,
+        replacement: ByteArray,
+        preservedPrefixLength: Int,
+    ): AbcFile = replaceMethodCodeInternal(methodIndex, replacement, preservedPrefixLength = preservedPrefixLength)
+
+    private fun replaceMethodCodeInternal(
+        methodIndex: Int,
+        replacement: ByteArray,
+        preservedPrefixLength: Int?,
+    ): AbcFile {
         val body = methodBody(methodIndex) ?: throw IllegalArgumentException("Method has no body")
-        require(body.exceptions.isEmpty()) { "Method-code resizing with exception handlers is unsupported" }
+        if (preservedPrefixLength == null) {
+            require(body.exceptions.isEmpty()) { "Method-code resizing with exception handlers is unsupported" }
+        } else {
+            require(preservedPrefixLength in 0..body.codeLength && preservedPrefixLength <= replacement.size) {
+                "Preserved prefix length ($preservedPrefixLength) is out of range"
+            }
+            require(replacement.size >= body.codeLength) {
+                "Shrinking method code with exception handlers is unsupported"
+            }
+            if (body.exceptions.isNotEmpty()) {
+                require(body.exceptions.all {
+                    it.from < preservedPrefixLength && it.to < preservedPrefixLength && it.target < preservedPrefixLength
+                }) {
+                    "Exception handler range reaches past preserved prefix ($preservedPrefixLength)"
+                }
+                val maxExceptionOffset = body.exceptions.maxOf { maxOf(it.from, it.to, it.target) }
+                val originalPrefix = source.copyOfRange(body.codeOffset, body.codeOffset + maxExceptionOffset)
+                val replacementPrefix = replacement.copyOfRange(0, maxExceptionOffset)
+                require(originalPrefix.contentEquals(replacementPrefix)) {
+                    "Method-code prefix up to max exception offset ($maxExceptionOffset) must be identical"
+                }
+            }
+        }
         val section = sections[6]
         val edits = listOf(
             SectionEdit(

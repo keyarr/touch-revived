@@ -26,10 +26,12 @@ from encrypt_bundle import encrypt_bytes
 from resource_transforms import apply as transform_resource
 
 SWF_ENTRY = "assets/TTPixel.swf"
+LICENSE_ENTRY = "assets/META-INF/AIR/license.txt"
+LICENSE_BUNDLE_PATH = "license/license.txt"
 RESOURCE_PREFIX = "assets/resource/"
 SIGNATURE_NAMES = {"META-INF/MANIFEST.MF"}
 SUPPORTED_SWF_INPUT_SHA256 = "d941eab1489b086fadeddfa921d0ffd031a69113b058e81482732c9641664f21"
-TRANSFORMED_SWF_SHA256 = "496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5"
+TRANSFORMED_SWF_SHA256 = "7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830"
 ADDED_RESOURCE_ENTRIES = {
     "assets/resource/application/uifonts/zh-TW/font.zstrings",
     "assets/resource/application/uifonts/zh/font.zstrings",
@@ -94,7 +96,7 @@ def read_zip(path: pathlib.Path) -> dict[str, bytes]:
         return {info.filename: archive.read(info) for info in archive.infolist() if not info.is_dir()}
 
 
-def transform_swf(source_swf: bytes) -> bytes:
+def transform_swf(source_swf: bytes, mode: str = "local-transform-v2") -> bytes:
     project = pathlib.Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="at64-swf-") as temporary:
         temp = pathlib.Path(temporary)
@@ -108,6 +110,7 @@ def transform_swf(source_swf: bytes) -> bytes:
                 ":engine:transformSwf",
                 f"-PswfInput={input_path}",
                 f"-PswfOutput={output_path}",
+                f"-PswfMode={mode}",
             ],
             cwd=project,
             check=True,
@@ -161,6 +164,10 @@ def main() -> None:
     base = read_zip(args.base)
     final = read_zip(args.final)
     source = read_zip(args.source)
+
+    if LICENSE_ENTRY not in final:
+        raise SystemExit(f"final APK is missing the AIR license: {LICENSE_ENTRY}")
+    license_data = final[LICENSE_ENTRY]
 
     source_copies = []
     for source_entry, entry in SOURCE_COPIES:
@@ -286,7 +293,7 @@ def main() -> None:
     for name, data in base.items():
         if is_signature(name):
             continue
-        if name == SWF_ENTRY or name.startswith(RESOURCE_PREFIX) or name in excluded_source_copy_entries or is_apk_metadata(name):
+        if name in (SWF_ENTRY, LICENSE_ENTRY) or name.startswith(RESOURCE_PREFIX) or name in excluded_source_copy_entries or is_apk_metadata(name):
             continue
         shell[name] = data
     for name, data in final.items():
@@ -303,7 +310,7 @@ def main() -> None:
             "swfEntry": SWF_ENTRY,
         },
         "swf": ({
-            "operation": "local-transform-v1",
+            "operation": "local-transform-v2",
             "sourceSha256": sha256(source_swf),
             "resultSha256": sha256(transformed_swf),
         } if local_swf else {
@@ -311,6 +318,11 @@ def main() -> None:
             "sourceSha256": sha256(source_swf),
             "resultSha256": sha256(final_swf),
         }),
+        "airLicense": {
+            "entry": LICENSE_ENTRY,
+            "bundlePath": LICENSE_BUNDLE_PATH,
+            "sha256": sha256(license_data),
+        },
         "dexPatches": dex_patches,
         "nativeLibs": native_libs,
         "resourceOverrides": overrides,
@@ -363,6 +375,7 @@ def main() -> None:
         rebuilt[SWF_ENTRY] = check_swf
     else:
         rebuilt[SWF_ENTRY] = bsdiff4.patch(source_swf, swf_patch)
+    rebuilt[LICENSE_ENTRY] = license_data
     for lib in native_libs:
         rebuilt[lib["entry"]] = final[lib["entry"]]
     for patch in dex_patches:
@@ -384,6 +397,7 @@ def main() -> None:
     archive_buffer = io.BytesIO()
     with zipfile.ZipFile(archive_buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+        archive.writestr(LICENSE_BUNDLE_PATH, license_data)
         if swf_patch is not None:
             archive.writestr("patches/swf.bdf", swf_patch)
         for path, data in dex_deltas.items():
@@ -409,7 +423,7 @@ def main() -> None:
     if swf_patch is not None:
         print(f"  swf patch: {len(swf_patch)} bytes")
     else:
-        print(f"  swf transform: local-transform-v1 ({len(transformed_swf)} output bytes)")
+        print(f"  swf transform: local-transform-v2 ({len(transformed_swf)} output bytes)")
     print(f"  source sha256: {sha256(args.source.read_bytes())}")
 
 

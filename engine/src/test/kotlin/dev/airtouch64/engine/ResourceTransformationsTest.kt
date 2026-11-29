@@ -280,7 +280,8 @@ class ResourceTransformationsTest {
 
         val (manifest, entries) = BundleCrypto.decryptEntries(bundle, source)
         assertEquals(3, manifest.formatVersion)
-        assertEquals("local-transform-v1", manifest.swf.operation)
+        assertEquals("local-transform-v2", manifest.swf.operation)
+        assertEquals("7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830", manifest.swf.resultSha256)
         assertEquals(null, manifest.swf.patch)
         assertFalse("patches/swf.bdf" in entries)
 

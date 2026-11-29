@@ -72,7 +72,12 @@ class DevicePatchTest {
             val swfHash = apk.getInputStream(apk.getEntry("assets/TTPixel.swf")).use { input ->
                 dev.airtouch64.engine.PatchEngine.sha256(input.readBytes())
             }
-            assertEquals("496c3e5009b94ebabecf57beb3f5a0dfade967b8ba6e626cadd2446d0bd538c5", swfHash)
+            assertEquals("7af9b0b195c20c1aa3b9790f3d203dfa0af2fb39acc4164207ab8fb7af7ed830", swfHash)
+            val license = apk.getInputStream(apk.getEntry("assets/META-INF/AIR/license.txt")).use { input ->
+                dev.airtouch64.engine.PatchEngine.sha256(input.readBytes())
+            }
+            val manifest = dev.airtouch64.engine.BundleCrypto.decryptEntries(bundle.file, localSource).first
+            assertEquals(manifest.airLicense?.sha256, license)
         }
 
         // 5. Verify signature on device
@@ -114,6 +119,12 @@ class DevicePatchTest {
                 input.readBytes().decodeToString()
             }
             assertTrue("Output must keep the landscape aspect ratio", descriptor.contains("<aspectRatio>landscape</aspectRatio>"))
+            val license = apk.getInputStream(apk.getEntry("assets/META-INF/AIR/license.txt")).use { input ->
+                dev.airtouch64.engine.PatchEngine.sha256(input.readBytes())
+            }
+            val manifest = dev.airtouch64.engine.BundleCrypto.decryptEntries(bundle.file, localSource).first
+            assertEquals(manifest.airLicense?.sha256, license)
+            assertEquals("aecc7b3a09496a2c972b4a1bdaeff5e1315ab538bad17587a940e63fc817af7c", license)
         }
     }
 }

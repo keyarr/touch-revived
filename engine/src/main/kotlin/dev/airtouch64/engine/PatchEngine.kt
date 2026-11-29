@@ -165,6 +165,11 @@ class PatchEngine(private val workspace: File) {
                 entries[name] = dexOut[name] ?: data
             }
             entries.putAll(resources)
+            manifest.airLicense?.let { license ->
+                val data = readBundle(bundleEntries, license.bundlePath)
+                check(sha256(data) == license.sha256) { "AIR license inesperada no bundle" }
+                entries[license.entry] = data
+            }
             for ((entry, data) in sourceCopies) {
                 check(entry !in entries) { "Destino de cópia já declarado: $entry" }
                 entries[entry] = data
@@ -368,8 +373,11 @@ internal fun applySwfOperation(
         }
         3 -> {
             require(swf.patch == null) { "Transform bundle cannot include a SWF delta" }
-            require(swf.operation == "local-transform-v1") { "Unsupported SWF operation" }
-            SwfTransformations.patchStartupSyncBrushAndPaint(source)
+            when (swf.operation) {
+                "local-transform-v1" -> SwfTransformations.patchStartupSyncBrushAndPaint(source)
+                "local-transform-v2" -> SwfTransformations.patchStartupSyncBrushPaintAndResize(source)
+                else -> throw IllegalArgumentException("Unsupported SWF operation")
+            }
         }
         else -> error("Unsupported bundle manifest version")
     }

@@ -38,8 +38,13 @@ tasks.register<JavaExec>("transformSwf") {
     mainClass.set("dev.airtouch64.engine.SwfTransformMainKt")
     val input = providers.gradleProperty("swfInput")
     val output = providers.gradleProperty("swfOutput")
+    val mode = providers.gradleProperty("swfMode")
     doFirst {
         require(input.isPresent && output.isPresent) { "set -PswfInput and -PswfOutput" }
-        args(input.get(), output.get())
+        if (mode.isPresent) {
+            args(input.get(), output.get(), mode.get())
+        } else {
+            args(input.get(), output.get())
+        }
     }
 }

@@ -6,8 +6,11 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from patch_bundle_dex import (
+    patch_clear_fullscreen_smali,
     patch_cutout_mode_smali,
+    patch_edge_to_edge_smali,
     patch_fullscreen_smali,
+    patch_hide_system_ui_smali,
     patch_surface_changed_smali,
     patch_window_insets_panning_smali,
 )
@@ -166,6 +169,175 @@ SURFACE_CHANGED_SNIPPET = """\
 .end method
 """
 
+ON_ATTACHED_TO_WINDOW_SNIPPET = """\
+.class public Lcom/adobe/air/AndroidActivityWrapper;
+.super Ljava/lang/Object;
+
+.method public onAttachedToWindow()V
+    .registers 8
+
+    .line 2591
+    invoke-static {}, Lcom/harman/services/AIRRuntimeCheck;->runtimeStartupChecks()V
+
+    .line 2593
+    iget-object v0, p0, Lcom/adobe/air/AndroidActivityWrapper;->m_activity:Landroid/app/Activity;
+
+    if-eqz v0, :cond_c
+
+    invoke-virtual {v0}, Landroid/app/Activity;->getWindow()Landroid/view/Window;
+
+    move-result-object v0
+
+    goto :goto_d
+
+    :cond_c
+    const/4 v0, 0x0
+
+    .line 2594
+    :goto_d
+    invoke-static {}, Lcom/harman/services/AIRRuntimeCheck;->orientationAnimation()Ljava/lang/String;
+
+    move-result-object v1
+
+    .line 2595
+    sget v2, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    const/16 v3, 0x1c
+
+    const/4 v4, 0x2
+
+    if-le v2, v3, :cond_2d
+
+    if-eqz v0, :cond_2d
+
+    if-eqz v1, :cond_2d
+
+    const-string v2, "none"
+
+    .line 2597
+    invoke-virtual {v1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_2d
+
+    .line 2600
+    invoke-virtual {v0}, Landroid/view/Window;->getAttributes()Landroid/view/WindowManager$LayoutParams;
+
+    move-result-object v1
+
+    .line 2601
+    iput v4, v1, Landroid/view/WindowManager$LayoutParams;->rotationAnimation:I
+
+    .line 2602
+    invoke-virtual {v0, v1}, Landroid/view/Window;->setAttributes(Landroid/view/WindowManager$LayoutParams;)V
+
+    .line 2604
+    :cond_2d
+    invoke-static {}, Lcom/harman/services/AIRRuntimeCheck;->displayCutoutMode()Ljava/lang/String;
+
+    move-result-object v1
+
+    .line 2605
+    sget v2, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    if-le v2, v3, :cond_79
+
+    if-eqz v0, :cond_79
+
+    if-eqz v1, :cond_79
+
+    .line 2621
+    :pswitch_6f
+    invoke-virtual {v0}, Landroid/view/Window;->getAttributes()Landroid/view/WindowManager$LayoutParams;
+
+    move-result-object v1
+
+    .line 2622
+    invoke-static {v1, v4}, Lcom/adobe/air/AIRFileUtils$$ExternalSyntheticApiModelOutline0;->m(Landroid/view/WindowManager$LayoutParams;I)V
+
+    .line 2623
+    invoke-virtual {v0, v1}, Landroid/view/Window;->setAttributes(Landroid/view/WindowManager$LayoutParams;)V
+
+    :cond_79
+    return-void
+
+    :sswitch_data_7a
+    .sparse-switch
+        -0x54506df1 -> :sswitch_5d
+        0x63dca8c -> :sswitch_52
+        0x5be1433a -> :sswitch_47
+    .end sparse-switch
+
+    :pswitch_data_88
+    .packed-switch 0x0
+        :pswitch_6e
+        :pswitch_6f
+        :pswitch_6c
+    .end packed-switch
+.end method
+"""
+
+HIDE_SYSTEM_UI_SNIPPET = """\
+.class public Lcom/adobe/air/AIRWindowSurfaceView;
+.super Landroid/view/SurfaceView;
+
+.method private HideSystemUI()V
+    .registers 2
+
+    .line 1481
+    invoke-static {}, Lcom/adobe/air/AIRWindowSurfaceView;->supportsSystemUiVisibilityAPI()Z
+
+    move-result v0
+
+    if-nez v0, :cond_7
+
+    return-void
+
+    .line 1483
+    :cond_7
+    invoke-direct {p0}, Lcom/adobe/air/AIRWindowSurfaceView;->DoSetOnSystemUiVisibilityChangeListener()V
+
+    .line 1484
+    invoke-static {}, Lcom/adobe/air/AIRWindowSurfaceView;->supportsSystemUiFlags()Z
+
+    const/16 v0, 0x1707
+
+    .line 1488
+    invoke-virtual {p0, v0}, Landroid/view/View;->setSystemUiVisibility(I)V
+
+    return-void
+.end method
+"""
+
+CLEAR_FULLSCREEN_SNIPPET = """\
+.class public Lcom/adobe/air/AIRWindowSurfaceView;
+.super Landroid/view/SurfaceView;
+
+.method public clearFullScreen()V
+    .registers 3
+
+    .line 1564
+    iget-object v0, p0, Lcom/adobe/air/AIRWindowSurfaceView;->mActivityWrapper:Lcom/adobe/air/AndroidActivityWrapper;
+
+    invoke-virtual {v0}, Lcom/adobe/air/AndroidActivityWrapper;->getActivity()Landroid/app/Activity;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_10
+
+    .line 1566
+    new-instance v1, Lcom/adobe/air/AIRWindowSurfaceView$5;
+
+    invoke-direct {v1, p0, p0, v0}, Lcom/adobe/air/AIRWindowSurfaceView$5;-><init>(Lcom/adobe/air/AIRWindowSurfaceView;Landroid/view/View;Landroid/app/Activity;)V
+
+    invoke-virtual {v0, v1}, Landroid/app/Activity;->runOnUiThread(Ljava/lang/Runnable;)V
+
+    :cond_10
+    return-void
+.end method
+"""
+
 
 class PatchBundleDexTest(unittest.TestCase):
     def test_patch_window_insets_panning_smali_gates_on_ime_only(self) -> None:
@@ -259,6 +431,166 @@ class PatchBundleDexTest(unittest.TestCase):
                 "    return-void\n"
                 ".end method\n"
             )
+
+    def test_patch_edge_to_edge_smali(self) -> None:
+        patched = patch_edge_to_edge_smali(ON_ATTACHED_TO_WINDOW_SNIPPET)
+        self.assertIn(".registers 8", patched)
+
+        order_markers = [
+            "if-eqz v0, :cond_79",
+            "invoke-virtual {v0, v1}, Landroid/view/Window;->setAttributes(Landroid/view/WindowManager$LayoutParams;)V",
+            "const/16 v1, 0x400",
+            "invoke-virtual {v0, v1, v1}, Landroid/view/Window;->setFlags(II)V",
+            "sget v1, Landroid/os/Build$VERSION;->SDK_INT:I",
+            "const/16 v2, 0x1e",
+            "if-lt v1, v2, :pscc_fs_done",
+            "const/4 v1, 0x0",
+            "invoke-virtual {v0, v1}, Landroid/view/Window;->setDecorFitsSystemWindows(Z)V",
+            "invoke-virtual {v0}, Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;",
+            "move-result-object v1",
+            "if-eqz v1, :pscc_fs_done",
+            "const/4 v2, 0x2",
+            "invoke-interface {v1, v2}, Landroid/view/WindowInsetsController;->setSystemBarsBehavior(I)V",
+            "invoke-static {}, Landroid/view/WindowInsets$Type;->statusBars()I",
+            "invoke-static {}, Landroid/view/WindowInsets$Type;->navigationBars()I",
+            "or-int/2addr v2, v3",
+            "invoke-interface {v1, v2}, Landroid/view/WindowInsetsController;->hide(I)V",
+            ":pscc_fs_done",
+            ":cond_79",
+            "return-void",
+        ]
+        pos = -1
+        for marker in order_markers:
+            next_pos = patched.find(marker, pos + 1)
+            self.assertNotEqual(next_pos, -1, f"missing or out-of-order marker: {marker}")
+            pos = next_pos
+
+        self.assertEqual(patched.count("setFlags(II)V"), 1)
+        self.assertEqual(patched, patch_edge_to_edge_smali(patched))
+        renumbered = patched.replace(":pscc_fs_done\n    :cond_79", ":cond_79").replace(":pscc_fs_done", ":cond_79")
+        self.assertEqual(renumbered, patch_edge_to_edge_smali(renumbered))
+
+    def test_patch_edge_to_edge_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(".class public Lcom/adobe/air/AndroidActivityWrapper;\n")
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(
+                ".method public onAttachedToWindow()V\n"
+                "    .registers 8\n"
+                "    return-void\n"
+                ".end method\n"
+            )
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(
+                ON_ATTACHED_TO_WINDOW_SNIPPET.replace(".registers 8", ".registers 4")
+            )
+        patched = patch_edge_to_edge_smali(ON_ATTACHED_TO_WINDOW_SNIPPET)
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(patched.replace(".registers 8", ".registers 4"))
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(patched.replace("if-eqz v1, :pscc_fs_done", "if-eqz v1, :other_lbl"))
+        with self.assertRaises(SystemExit):
+            patch_edge_to_edge_smali(
+                ON_ATTACHED_TO_WINDOW_SNIPPET.replace("displayCutoutMode()Ljava/lang/String;", "otherMode()Ljava/lang/String;")
+            )
+
+    def test_patch_hide_system_ui_smali(self) -> None:
+        patched = patch_hide_system_ui_smali(HIDE_SYSTEM_UI_SNIPPET)
+        self.assertIn(".registers 4", patched)
+
+        order_markers = [
+            "sget v0, Landroid/os/Build$VERSION;->SDK_INT:I",
+            "const/16 v1, 0x1e",
+            "if-lt v0, v1, :pscc_legacy_ui",
+            "invoke-virtual {p0}, Landroid/view/View;->getWindowInsetsController()Landroid/view/WindowInsetsController;",
+            "move-result-object v0",
+            "if-eqz v0, :pscc_legacy_ui",
+            "const/4 v1, 0x2",
+            "invoke-interface {v0, v1}, Landroid/view/WindowInsetsController;->setSystemBarsBehavior(I)V",
+            "invoke-static {}, Landroid/view/WindowInsets$Type;->statusBars()I",
+            "invoke-static {}, Landroid/view/WindowInsets$Type;->navigationBars()I",
+            "or-int/2addr v1, v2",
+            "invoke-interface {v0, v1}, Landroid/view/WindowInsetsController;->hide(I)V",
+            "return-void",
+            ":pscc_legacy_ui",
+            "const/16 v0, 0x1707",
+            "invoke-virtual {p0, v0}, Landroid/view/View;->setSystemUiVisibility(I)V",
+            "return-void",
+        ]
+        pos = -1
+        for marker in order_markers:
+            next_pos = patched.find(marker, pos + 1)
+            self.assertNotEqual(next_pos, -1, f"missing or out-of-order marker: {marker}")
+            pos = next_pos
+
+        self.assertEqual(patched, patch_hide_system_ui_smali(patched))
+        renumbered = patched.replace(":pscc_legacy_ui", ":cond_12")
+        self.assertEqual(renumbered, patch_hide_system_ui_smali(renumbered))
+
+    def test_patch_hide_system_ui_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_hide_system_ui_smali(".class public Lcom/adobe/air/AIRWindowSurfaceView;\n")
+        with self.assertRaises(SystemExit):
+            patch_hide_system_ui_smali(
+                ".method private HideSystemUI()V\n"
+                "    .registers 2\n"
+                "    return-void\n"
+                ".end method\n"
+            )
+        patched = patch_hide_system_ui_smali(HIDE_SYSTEM_UI_SNIPPET)
+        with self.assertRaises(SystemExit):
+            patch_hide_system_ui_smali(patched.replace("if-eqz v0, :pscc_legacy_ui", "if-eqz v0, :other_lbl"))
+        with self.assertRaises(SystemExit):
+            patch_hide_system_ui_smali(patched.replace(".registers 4", ".registers 3"))
+
+    def test_patch_clear_fullscreen_smali(self) -> None:
+        patched = patch_clear_fullscreen_smali(CLEAR_FULLSCREEN_SNIPPET)
+        self.assertIn(".registers 1", patched)
+        self.assertNotIn("AIRWindowSurfaceView$5", patched)
+        self.assertNotIn("runOnUiThread", patched)
+        self.assertRegex(patched, r"\.method public clearFullScreen\(\)V\s+\.registers 1\s+return-void\s+\.end method")
+        self.assertEqual(patched, patch_clear_fullscreen_smali(patched))
+
+    def test_patch_clear_fullscreen_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_clear_fullscreen_smali(".class public Lcom/adobe/air/AIRWindowSurfaceView;\n")
+        with self.assertRaises(SystemExit):
+            patch_clear_fullscreen_smali(
+                ".method public clearFullScreen()V\n"
+                "    .registers 2\n"
+                "    const/4 v0, 0x0\n"
+                "    return-void\n"
+                ".end method\n"
+            )
+
+    def test_all_seven_patches_compose_and_stay_idempotent(self) -> None:
+        combined_surface = (
+            SURFACE_CHANGED_SNIPPET
+            + "\n"
+            + HIDE_SYSTEM_UI_SNIPPET.split(".super Landroid/view/SurfaceView;\n\n", 1)[1]
+            + "\n"
+            + CLEAR_FULLSCREEN_SNIPPET.split(".super Landroid/view/SurfaceView;\n\n", 1)[1]
+        )
+
+        def apply_surface_patches(text: str) -> str:
+            text = patch_surface_changed_smali(text)
+            text = patch_hide_system_ui_smali(text)
+            return patch_clear_fullscreen_smali(text)
+
+        surface_1 = apply_surface_patches(combined_surface)
+        fullscreen_1 = patch_fullscreen_smali(FULLSCREEN_SNIPPET)
+        cutout_1 = patch_cutout_mode_smali(CUTOUT_SNIPPET)
+        edge_1 = patch_edge_to_edge_smali(ON_ATTACHED_TO_WINDOW_SNIPPET)
+        insets_1 = patch_window_insets_panning_smali(WINDOW_INSETS_SNIPPET)
+
+        self.assertEqual(surface_1, apply_surface_patches(surface_1))
+        self.assertEqual(fullscreen_1, patch_fullscreen_smali(fullscreen_1))
+        self.assertEqual(cutout_1, patch_cutout_mode_smali(cutout_1))
+        self.assertEqual(edge_1, patch_edge_to_edge_smali(edge_1))
+        self.assertEqual(insets_1, patch_window_insets_panning_smali(insets_1))
+        self.assertEqual(edge_1.count("setFlags(II)V"), 1)
+        self.assertEqual(surface_1.count("getWindowInsetsController()"), 1)
+        self.assertNotIn("AIRWindowSurfaceView$5", surface_1)
 
 
 if __name__ == "__main__":
