@@ -13,6 +13,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -60,6 +69,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import dev.airtouch64.app.ui.Motion
+import dev.airtouch64.app.ui.ModsPanel
+import dev.airtouch64.app.ui.rememberReduceMotion
 import dev.airtouch64.app.ui.theme.AdobeCyan
 import dev.airtouch64.app.ui.theme.AdobeCyanMuted
 import dev.airtouch64.app.ui.theme.AirTouchTheme
@@ -124,24 +136,73 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class ScreenKind { LOADING, HOME, RUNNING, DONE, FAILED }
+
+private data class Screen(val kind: ScreenKind, val state: UiState)
+
 @Composable
 private fun ManagerApp(
     viewModel: PatchViewModel,
     onInstall: (File) -> Unit,
     onSave: (File) -> Unit,
 ) {
-    val state = viewModel.state
     Scaffold { padding ->
         Surface(modifier = Modifier.fillMaxSize().padding(padding), color = MaterialTheme.colorScheme.surface) {
-            when (val current = state) {
-                UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AdobeCyan)
-                }
-                is UiState.Home -> HomeScreen(current, viewModel::importSource, viewModel::start)
-                is UiState.Running -> RunningScreen(current)
-                is UiState.Done -> DoneScreen(current.result, onInstall, onSave, viewModel::reset)
-                is UiState.Failed -> FailedScreen(current, viewModel::reset)
+            ScreenRouter(
+                state = viewModel.state,
+                reduceMotion = rememberReduceMotion(),
+                onInstall = onInstall,
+                onSave = onSave,
+                onPick = viewModel::importSource,
+                onStart = viewModel::start,
+                onToggleOption = viewModel::setOption,
+                onReset = viewModel::reset,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ScreenRouter(
+    state: UiState,
+    reduceMotion: Boolean,
+    onInstall: (File) -> Unit,
+    onSave: (File) -> Unit,
+    onPick: (Uri) -> Unit,
+    onStart: () -> Unit,
+    onToggleOption: (OptionKind, Boolean) -> Unit,
+    onReset: () -> Unit,
+) {
+    val screen = when (state) {
+        UiState.Loading -> Screen(ScreenKind.LOADING, state)
+        is UiState.Home -> Screen(ScreenKind.HOME, state)
+        is UiState.Running -> Screen(ScreenKind.RUNNING, state)
+        is UiState.Done -> Screen(ScreenKind.DONE, state)
+        is UiState.Failed -> Screen(ScreenKind.FAILED, state)
+    }
+    AnimatedContent(
+        targetState = screen,
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopStart,
+        contentKey = { it.kind },
+        transitionSpec = {
+            val spec = if (reduceMotion || initialState.kind == targetState.kind) {
+                snap<Float>()
+            } else {
+                Motion.screenSpec()
             }
+            fadeIn(animationSpec = spec) togetherWith fadeOut(animationSpec = spec)
+        },
+        label = "screen",
+    ) { current ->
+        when (current.kind) {
+            ScreenKind.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = AdobeCyan)
+            }
+            ScreenKind.HOME -> HomeScreen(current.state as UiState.Home, onPick, onStart, onToggleOption)
+            ScreenKind.RUNNING -> RunningScreen(current.state as UiState.Running)
+            ScreenKind.DONE -> DoneScreen((current.state as UiState.Done).result, onInstall, onSave, onReset)
+            ScreenKind.FAILED -> FailedScreen(current.state as UiState.Failed, onReset)
         }
     }
 }
@@ -174,7 +235,12 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(state: UiState.Home, onPick: (Uri) -> Unit, onStart: () -> Unit) {
+private fun HomeScreen(
+    state: UiState.Home,
+    onPick: (Uri) -> Unit,
+    onStart: () -> Unit,
+    onToggleOption: (OptionKind, Boolean) -> Unit,
+) {
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onPick(uri)
     }
@@ -226,11 +292,11 @@ private fun HomeScreen(state: UiState.Home, onPick: (Uri) -> Unit, onStart: () -
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetadataValue("ARQUIVO", source.name)
-                        MetadataValue("ENTRADAS", "${source.inspection.entryCount} arquivos")
+                        MetadataValue(stringResource(R.string.file).uppercase(), source.name)
+                        MetadataValue(stringResource(R.string.entries).uppercase(), stringResource(R.string.entries_count, source.inspection.entryCount))
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetadataValue("TAMANHO", "${source.inspection.size / 1024 / 1024} MiB")
+                        MetadataValue(stringResource(R.string.size).uppercase(), "${source.inspection.size / 1024 / 1024} MiB")
                         HashValue("SHA-256", source.inspection.sha256)
                     }
                 }
@@ -247,6 +313,8 @@ private fun HomeScreen(state: UiState.Home, onPick: (Uri) -> Unit, onStart: () -
             }
             state.error?.let { Text(it, color = StatusError, style = MaterialTheme.typography.bodyMedium) }
         }
+
+        ModsPanel(state.variant, state.mods, state.avoidCutout, onToggleOption)
 
         if (bundle != null) Panel {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -273,7 +341,7 @@ private fun HomeScreen(state: UiState.Home, onPick: (Uri) -> Unit, onStart: () -
             onClick = onStart,
             enabled = source?.inspection?.supported == true && !state.importingSource,
             modifier = Modifier.fillMaxWidth().height(50.dp),
-        ) { Text("INICIAR PATCH ARM64", fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp) }
+        ) { Text(stringResource(R.string.start_patch_arm64).uppercase(), fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp) }
     }
     if (showApkHelp) ApkHelpDialog(onDismiss = { showApkHelp = false })
 }
@@ -326,7 +394,7 @@ private fun HashValue(label: String, value: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(value.take(12) + "…", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = TextMonospace, fontFamily = FontFamily.Monospace)
             TextButton(onClick = { copyToClipboard(context, label, value) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                Text("COPIAR", fontSize = 9.sp, color = AdobeCyan)
+                Text(stringResource(R.string.copy).uppercase(), fontSize = 9.sp, color = AdobeCyan)
             }
         }
     }
@@ -339,10 +407,19 @@ private fun PrimaryAction(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val reduceMotion = rememberReduceMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceMotion) 0.985f else 1f,
+        animationSpec = Motion.pressSpec(),
+        label = "primaryActionScale",
+    )
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = modifier.graphicsLayer(scaleX = scale, scaleY = scale),
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = AdobeCyan,
@@ -516,15 +593,15 @@ private fun DoneScreen(result: PatchResult, onInstall: (File) -> Unit, onSave: (
             Text(stringResource(R.string.patches_applied), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
         Panel {
-            LabeledValue("ARQUIVO DE SAÍDA", result.output.name)
+            LabeledValue(stringResource(R.string.output_file).uppercase(), result.output.name)
             HorizontalDivider(color = DarkroomBorder)
-            LabeledValue("TAMANHO FINAL", "${result.size / 1024 / 1024} MiB")
+            LabeledValue(stringResource(R.string.final_size).uppercase(), "${result.size / 1024 / 1024} MiB")
             HorizontalDivider(color = DarkroomBorder)
-            LabeledValue("ENTRADAS TOTAIS", "${result.entries} entradas")
+            LabeledValue(stringResource(R.string.total_entries).uppercase(), stringResource(R.string.total_entries_count, result.entries))
             HorizontalDivider(color = DarkroomBorder)
-            LabeledValue("SHA-256 DO PACOTE", result.sha256.chunked(32).joinToString("\n"))
+            LabeledValue(stringResource(R.string.package_sha256).uppercase(), result.sha256.chunked(32).joinToString("\n"))
             HorizontalDivider(color = DarkroomBorder)
-            LabeledValue("FINGERPRINT DA CHAVE", result.signerFingerprint.chunked(32).joinToString("\n"))
+            LabeledValue(stringResource(R.string.key_fingerprint).uppercase(), result.signerFingerprint.chunked(32).joinToString("\n"))
         }
         PrimaryAction(onClick = { onInstall(result.output) }, enabled = true, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(stringResource(R.string.install).uppercase(), fontWeight = FontWeight.Bold)
@@ -532,7 +609,7 @@ private fun DoneScreen(result: PatchResult, onInstall: (File) -> Unit, onSave: (
         OutlinedButton(onClick = { onSave(result.output) }, modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(4.dp)) {
             Text(stringResource(R.string.save_apk).uppercase())
         }
-        TextButton(onClick = onReset, modifier = Modifier.fillMaxWidth().height(40.dp)) { Text("PROCESSAR OUTRO APK", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        TextButton(onClick = onReset, modifier = Modifier.fillMaxWidth().height(40.dp)) { Text(stringResource(R.string.process_another_apk).uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -551,13 +628,13 @@ private fun FailedScreen(state: UiState.Failed, onReset: () -> Unit) {
         if (state.log.isNotEmpty()) {
             LogCard(state.log, maxLines = Int.MAX_VALUE)
             OutlinedButton(
-                onClick = { copyToClipboard(context, "Air Touch 64 diagnostic", state.log.joinToString("\n")) },
+                onClick = { copyToClipboard(context, context.getString(R.string.diagnostic_label), state.log.joinToString("\n")) },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = RoundedCornerShape(4.dp),
-            ) { Text("COPIAR DIAGNÓSTICO") }
+            ) { Text(stringResource(R.string.copy_diagnostic).uppercase()) }
         }
         OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(4.dp)) {
-            Text("VOLTAR AO INÍCIO")
+            Text(stringResource(R.string.back_to_start).uppercase())
         }
     }
 }
@@ -573,5 +650,5 @@ private fun LabeledValue(label: String, value: String) {
 private fun copyToClipboard(context: android.content.Context, label: String, value: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-    Toast.makeText(context, "Copiado", Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
 }

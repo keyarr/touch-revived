@@ -15,7 +15,7 @@
     <string name="supported_version">Photoshop Touch 1.3.7 (portrait) and 1.7.7 (landscape) are supported</string>
     <string name="choose_apk">Choose APK</string>
     <string name="change_apk">Change APK</string>
-    <string name="no_apk">I don\'t have a APK</string>
+    <string name="no_apk">I don\'t have an APK</string>
     <string name="reading_apk">Reading and checking APK…</string>
     <string name="apk_compatible">Compatible APK</string>
     <string name="apk_incompatible">APK is incompatible with this bundle</string>
@@ -61,4 +61,33 @@
     <string name="step_assemble_description">ARM64 runtime, native extension, and alignment.</string>
     <string name="step_sign">Sign</string>
     <string name="step_sign_description">Sign with the manager key and verify.</string>
+    <string name="mods_title">Additional options</string>
+    <string name="mods_canvas_title">Expanded canvas/import</string>
+    <string name="mods_canvas_description">Removes canvas and import limits (up to 8192 px).</string>
+    <string name="mods_layers_title">More layers at 4K</string>
+    <string name="mods_layers_description">Raises the pixel budget; the real gain depends on device RAM.</string>
+    <string name="mods_zoom_title">Maximum zoom 96x</string>
+    <string name="mods_zoom_description" formatted="false">Raises the zoom ceiling from 4x to 96x (9600%). 1:1 (100%) was already possible.</string>
+    <string name="mods_notice">Experimental:</string>
+    <string name="mods_canvas_notice">8192 px limits may cause instability.</string>
+    <string name="mods_layers_notice">Higher pixel budget may increase RAM usage and cause crashes.</string>
+    <string name="mods_zoom_notice">Zoom above 4x may reduce sharpness or smoothness.</string>
+    <string name="mods_without_license">These options change the SWF, but the AIR license is bound to the original SWF. An APK generated with mods will show the AIR security warning and may not open. Disable the options or generate an APK without mods.</string>
+    <string name="cutout_title">Avoid camera cutout</string>
+    <string name="cutout_description">Changes the cutout mode from shortEdges to never: content avoids the camera area.</string>
+    <string name="cutout_notice">This option reduces the usable screen area.</string>
+    <string name="entries_count">%1$d files</string>
+    <string name="start_patch_arm64">Start ARM64 patch</string>
+    <string name="copy">Copy</string>
+    <string name="output_file">Output file</string>
+    <string name="final_size">Final size</string>
+    <string name="total_entries">Total entries</string>
+    <string name="total_entries_count">%1$d entries</string>
+    <string name="package_sha256">Package SHA-256</string>
+    <string name="key_fingerprint">Key fingerprint</string>
+    <string name="process_another_apk">Process another APK</string>
+    <string name="diagnostic_label">Air Touch 64 diagnostic</string>
+    <string name="copy_diagnostic">Copy diagnostic</string>
+    <string name="back_to_start">Back to start</string>
+    <string name="copied">Copied</string>
 </resources>

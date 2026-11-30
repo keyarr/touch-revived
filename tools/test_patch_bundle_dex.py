@@ -402,6 +402,25 @@ class PatchBundleDexTest(unittest.TestCase):
         self.assertNotIn("m_displayCutoutMode", patched)
         self.assertEqual(patched, patch_cutout_mode_smali(patched))
 
+    def test_patch_cutout_mode_never(self) -> None:
+        patched = patch_cutout_mode_smali(CUTOUT_SNIPPET, "never")
+        self.assertIn('const-string v0, "never"', patched)
+        self.assertNotIn("shortEdges", patched)
+        self.assertNotIn("m_displayCutoutMode", patched)
+        self.assertEqual(patched, patch_cutout_mode_smali(patched, "never"))
+
+    def test_patch_cutout_mode_never_rewrites_short_edges_getter(self) -> None:
+        short_edges = patch_cutout_mode_smali(CUTOUT_SNIPPET)
+        self.assertIn('const-string v0, "shortEdges"', short_edges)
+        never = patch_cutout_mode_smali(short_edges, "never")
+        self.assertIn('const-string v0, "never"', never)
+        self.assertNotIn("shortEdges", never)
+        self.assertEqual(short_edges, patch_cutout_mode_smali(never))
+
+    def test_patch_cutout_mode_rejects_unknown_mode(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_cutout_mode_smali(CUTOUT_SNIPPET, "always")
+
     def test_patch_cutout_mode_smali_rejects_unexpected(self) -> None:
         with self.assertRaises(SystemExit):
             patch_cutout_mode_smali(".class public Lcom/harman/services/AIRRuntimeCheck;\n")
@@ -591,6 +610,33 @@ class PatchBundleDexTest(unittest.TestCase):
         self.assertEqual(edge_1.count("setFlags(II)V"), 1)
         self.assertEqual(surface_1.count("getWindowInsetsController()"), 1)
         self.assertNotIn("AIRWindowSurfaceView$5", surface_1)
+
+    def test_all_seven_patches_compose_under_never_and_stay_idempotent(self) -> None:
+        combined_surface = (
+            SURFACE_CHANGED_SNIPPET
+            + "\n"
+            + HIDE_SYSTEM_UI_SNIPPET.split(".super Landroid/view/SurfaceView;\n\n", 1)[1]
+            + "\n"
+            + CLEAR_FULLSCREEN_SNIPPET.split(".super Landroid/view/SurfaceView;\n\n", 1)[1]
+        )
+
+        def apply_surface_patches(text: str) -> str:
+            text = patch_surface_changed_smali(text)
+            text = patch_hide_system_ui_smali(text)
+            return patch_clear_fullscreen_smali(text)
+
+        surface_1 = apply_surface_patches(combined_surface)
+        fullscreen_1 = patch_fullscreen_smali(FULLSCREEN_SNIPPET)
+        cutout_1 = patch_cutout_mode_smali(CUTOUT_SNIPPET, "never")
+        edge_1 = patch_edge_to_edge_smali(ON_ATTACHED_TO_WINDOW_SNIPPET)
+        insets_1 = patch_window_insets_panning_smali(WINDOW_INSETS_SNIPPET)
+
+        self.assertIn('const-string v0, "never"', cutout_1)
+        self.assertEqual(surface_1, apply_surface_patches(surface_1))
+        self.assertEqual(fullscreen_1, patch_fullscreen_smali(fullscreen_1))
+        self.assertEqual(cutout_1, patch_cutout_mode_smali(cutout_1, "never"))
+        self.assertEqual(edge_1, patch_edge_to_edge_smali(edge_1))
+        self.assertEqual(insets_1, patch_window_insets_panning_smali(insets_1))
 
 
 if __name__ == "__main__":

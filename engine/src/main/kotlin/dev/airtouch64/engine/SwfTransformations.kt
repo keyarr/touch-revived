@@ -16,6 +16,220 @@ object SwfTransformations {
     private val replacementCode = hex("60 aa 69 60 94 51 46 af 0a 01 29 20") + ByteArray(11) { 0x02 }
     private const val applicationClass = "com.adobe.ttpixel.app::TTApplication"
 
+    private const val modBaseSwfSha256 = "fd852be255683529c076dfaa77c46d4fd090fef3777129bb792f7cc1b41d7664"
+    private val modOutputHashes = mapOf(
+        ModSelection() to modBaseSwfSha256,
+        ModSelection(maxZoom = true) to "9a884d0bb305e35644ffae6e134ecec753e6ea3044e37d0aa5c772eff196c89f",
+        ModSelection(moreLayers4k = true) to "55b3d272de76bbf43ca027adf342ea0358129bb3f64e652a448c64ccedb37fc5",
+        ModSelection(moreLayers4k = true, maxZoom = true) to "41b58d7c1a66ef0c25aadb85992009594815a5635798df1d166ef8eaef39eb86",
+        ModSelection(canvasImport = true) to "d5a8f0ec6453bae122daad18f22c72b5547e82665052f6526ef2372e36d79c30",
+        ModSelection(canvasImport = true, maxZoom = true) to "13733e516b65c0c5d590040c79df0a78fa49abcf99e98db7ad087485b96b6193",
+        ModSelection(canvasImport = true, moreLayers4k = true) to "449d2bfa9794582e1389842af043ebb8802e959147bd715dd1aa056918d0641d",
+        ModSelection(canvasImport = true, moreLayers4k = true, maxZoom = true) to "c9d444d3a07daa519c083df2d9d58546a6f069f0cdff28763a6f3bcc40ecb934",
+    )
+
+    private const val modelClass = "com.adobe.ttpixel.editor.app::TTModel"
+    private const val galleryClass = "com.adobe.ttpixel.gallery.ui::TTGallerySettingsPanelModule"
+    private const val editorViewClass = "com.adobe.ttpixel.editor.app::TTEditorView"
+
+    fun applyMods(baseSwf: ByteArray, mods: ModSelection): ByteArray {
+        if (mods == ModSelection.NONE) return baseSwf
+        val inputHash = sha256(baseSwf)
+        require(inputHash == modBaseSwfSha256 || inputHash in modOutputHashes.values) {
+            "Optional mods require the audited 1.7.7 SWF, got SHA-256 $inputHash"
+        }
+        val effective = detectAppliedMods(baseSwf) + mods
+        val output = transformAbc(baseSwf) { abc -> modPatches(abc, effective) }
+        val outputHash = sha256(output)
+        val expected = modOutputHashes[effective]
+            ?: error("Unregistered mod output SHA-256: $outputHash")
+        require(outputHash == expected) { "Mod output SHA-256 mismatch: $outputHash" }
+        return output
+    }
+
+    private operator fun ModSelection.plus(other: ModSelection) = ModSelection(
+        canvasImport = canvasImport || other.canvasImport,
+        moreLayers4k = moreLayers4k || other.moreLayers4k,
+        maxZoom = maxZoom || other.maxZoom,
+    )
+
+    private fun detectAppliedMods(raw: ByteArray): ModSelection {
+        var detected = ModSelection.NONE
+        transformAbc(raw) { abc ->
+            val modelCode = abc.methodCode(staticInitializer(abc, modelClass))
+                ?: error("TTModel static initializer has no code")
+            val canvas = listOf("DEFAULT_IMPORT_PIXEL_LIMIT", "PIXEL_LIMIT_PER_AXIS", "BIG_MODE_DIMENSION")
+                .any { name ->
+                    val offset = findPropertyPushShort(modelCode, publicQName(abc, name)) ?: return@any false
+                    readU30(modelCode, offset + 1)?.first == 8192
+                }
+            val budgetCode = abc.methodCode(abc.findMethods(modelClass, "getMaxPixelCount").single().methodIndex)
+                ?: error("getMaxPixelCount has no code")
+            val layers = budgetCode.indices.any { offset ->
+                byteAt(budgetCode, offset) == 0x2D &&
+                    readU30(budgetCode, offset + 1)?.let { abc.intValue(it.first) == 167772160 } == true
+            }
+            val zoomCode = abc.methodCode(staticInitializer(abc, editorViewClass))
+                ?: error("TTEditorView static initializer has no code")
+            val zoomOffset = findPropertyPushByte(zoomCode, maxZoomMultiname(abc))
+                ?: error("MAX_ZOOM is not initialized with pushbyte")
+            val zoom = byteAt(zoomCode, zoomOffset + 1) == 96
+            detected = ModSelection(canvas, layers, zoom)
+            emptyList()
+        }
+        return detected
+    }
+
+    private fun modPatches(abc: AbcFile, mods: ModSelection): List<AbcFile.BytePatch> = buildList {
+        if (mods.canvasImport) addAll(canvasImportPatches(abc))
+        if (mods.moreLayers4k) addAll(moreLayersPatches(abc))
+        if (mods.maxZoom) addAll(maxZoomPatches(abc))
+    }
+
+    private fun canvasImportPatches(abc: AbcFile): List<AbcFile.BytePatch> {
+        val patches = mutableListOf<AbcFile.BytePatch>()
+        val method = staticInitializer(abc, modelClass)
+        val code = abc.methodCode(method) ?: error("TTModel static initializer has no code")
+        listOf(
+            Triple("DEFAULT_IMPORT_PIXEL_LIMIT", 2048, 8192),
+            Triple("PIXEL_LIMIT_PER_AXIS", 4096, 8192),
+            Triple("BIG_MODE_DIMENSION", 2048, 8192),
+        ).forEach { (name, oldValue, newValue) ->
+            val nameIndex = publicQName(abc, name)
+            val pushOffset = findPropertyPushShort(code, nameIndex)
+                ?: error("TTModel static initializer does not set $name with pushshort")
+            val operand = requireNotNull(readU30(code, pushOffset + 1))
+            val width = operand.second
+            val current = operand.first
+            if (current == newValue) return@forEach
+            require(current == oldValue) { "Unexpected $name value: $current" }
+            val replacement = encodeU30(newValue)
+            require(replacement.size == width) { "New $name value changes operand width" }
+            patches += abc.methodCodePatch(
+                method,
+                pushOffset + 1,
+                code.copyOfRange(pushOffset + 1, pushOffset + 1 + width),
+                replacement,
+            )
+        }
+
+        val galleryMethod = staticInitializer(abc, galleryClass)
+        val galleryCode = abc.methodCode(galleryMethod) ?: error("Gallery static initializer has no code")
+        val arrayPush = findLastPushBeforeNewArray(
+            galleryCode,
+            publicQName(abc, "cMegaPixelArray"),
+            0x25,
+        ) ?: error("cMegaPixelArray initializer has no pushshort element")
+        val arrayOperand = requireNotNull(readU30(galleryCode, arrayPush + 1))
+        if (arrayOperand.first != 8190) {
+            require(arrayOperand.first == 4000) { "Unexpected cMegaPixelArray last value: ${arrayOperand.first}" }
+            val replacement = encodeU30(8190)
+            require(replacement.size == arrayOperand.second) { "New megapixel value changes operand width" }
+            patches += abc.methodCodePatch(
+                galleryMethod,
+                arrayPush + 1,
+                galleryCode.copyOfRange(arrayPush + 1, arrayPush + 1 + arrayOperand.second),
+                replacement,
+            )
+        }
+
+        val namesPush = findLastPushBeforeNewArray(
+            galleryCode,
+            publicQName(abc, "cMegaPixelNames"),
+            0x2C,
+        ) ?: error("cMegaPixelNames initializer has no pushstring element")
+        val stringIndex = requireNotNull(readU30(galleryCode, namesPush + 1)).first
+        when (abc.stringValue(stringIndex)) {
+            "12 MP" -> patches += abc.stringPoolPatch(stringIndex, "12 MP", "67 MP")
+            "67 MP" -> Unit
+            else -> error("Unexpected megapixel label: ${abc.stringValue(stringIndex)}")
+        }
+        return patches
+    }
+
+    private fun moreLayersPatches(abc: AbcFile): List<AbcFile.BytePatch> {
+        val method = abc.findMethods(modelClass, "getMaxPixelCount").single().methodIndex
+        val code = abc.methodCode(method) ?: error("getMaxPixelCount has no code")
+        val budgetValues = setOf(39923712, 83886080, 31961088)
+        val budgetIndices = code.indices.mapNotNull { offset ->
+            if (byteAt(code, offset) != 0x2D) return@mapNotNull null
+            readU30(code, offset + 1)?.first
+        }.distinct().filter { index ->
+            abc.intValue(index)?.let { it in budgetValues || it == 167772160 } == true
+        }
+        require(budgetIndices.size == 3) { "Expected three pixel budget constants, found ${budgetIndices.size}" }
+        val currentValues = budgetIndices.map { requireNotNull(abc.intValue(it)) }
+        return when {
+            currentValues.all { it == 167772160 } -> emptyList()
+            currentValues.toSet() == budgetValues -> budgetIndices.map { index ->
+                abc.intPoolPatch(index, requireNotNull(abc.intValue(index)), 167772160)
+            }
+            else -> error("Unexpected pixel budget constants: $currentValues")
+        }
+    }
+
+    private fun maxZoomPatches(abc: AbcFile): List<AbcFile.BytePatch> {
+        val method = staticInitializer(abc, editorViewClass)
+        val code = abc.methodCode(method) ?: error("TTEditorView static initializer has no code")
+        val pushOffset = findPropertyPushByte(code, maxZoomMultiname(abc))
+            ?: error("MAX_ZOOM is not initialized with pushbyte")
+        return when (byteAt(code, pushOffset + 1)) {
+            96 -> emptyList()
+            4 -> listOf(abc.methodCodePatch(method, pushOffset + 1, byteArrayOf(4), byteArrayOf(96)))
+            else -> error("Unexpected MAX_ZOOM value")
+        }
+    }
+
+    private fun staticInitializer(abc: AbcFile, owner: String): Int =
+        abc.classes.single { abc.qualifiedName(it.nameIndex) == owner }.staticInitializer
+
+    private fun maxZoomMultiname(abc: AbcFile): Int = abc.multinameIndices("MAX_ZOOM").single { index ->
+        val namespace = abc.namespaceIndex(index) ?: return@single false
+        abc.namespaceInfo(namespace)?.let {
+            it.kind == 0x1A && it.name == "com.adobe.ttpixel.editor.app:TTEditorView"
+        } == true
+    }
+
+    private fun findPropertyPushShort(code: ByteArray, nameIndex: Int): Int? =
+        findPropertyPush(code, nameIndex, 0x25)
+
+    private fun findPropertyPushByte(code: ByteArray, nameIndex: Int): Int? =
+        findPropertyPush(code, nameIndex, 0x24)
+
+    private fun findPropertyPush(code: ByteArray, nameIndex: Int, opcode: Int): Int? {
+        for (offset in code.indices) {
+            val marker = byteAt(code, offset) ?: continue
+            if (marker != 0x5E && marker != 0x5D) continue
+            val name = readU30(code, offset + 1) ?: continue
+            if (name.first != nameIndex) continue
+            val push = offset + 1 + name.second
+            if (byteAt(code, push) != opcode) continue
+            val operand = readU30(code, push + 1) ?: continue
+            var cursor = push + 1 + operand.second
+            if (byteAt(code, cursor++) != 0x68) continue
+            if (readU30(code, cursor)?.first == nameIndex) return push
+        }
+        return null
+    }
+
+    private fun findLastPushBeforeNewArray(code: ByteArray, nameIndex: Int, opcode: Int): Int? {
+        for (offset in code.indices) {
+            val marker = byteAt(code, offset) ?: continue
+            if (marker != 0x5E && marker != 0x5D) continue
+            val name = readU30(code, offset + 1) ?: continue
+            if (name.first != nameIndex) continue
+            var cursor = offset + 1 + name.second
+            var last = -1
+            while (byteAt(code, cursor) == opcode) {
+                val operand = readU30(code, cursor + 1) ?: break
+                last = cursor
+                cursor += 1 + operand.second
+            }
+            if (last >= 0 && byteAt(code, cursor) == 0x56) return last
+        }
+        return null
+    }
+
     fun patchStartup(raw: ByteArray): ByteArray {
         val hash = sha256(raw)
         require(hash in startupInputHashes) { "Unexpected startup SWF SHA-256: $hash" }

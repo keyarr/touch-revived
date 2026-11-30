@@ -21,6 +21,15 @@ class PatchResult(
     val steps: List<String>,
 )
 
+data class DexPatchVariant(
+    val entry: String,
+    val delta: ByteArray,
+    val inputSha256: String,
+    val outputSha256: String,
+    val deltaSha256: String,
+    val label: String,
+)
+
 sealed interface PatchEvent {
     data class Step(val id: String, val state: State) : PatchEvent {
         enum class State { RUNNING, DONE, FAILED }
@@ -28,6 +37,8 @@ sealed interface PatchEvent {
     data class Message(val text: String) : PatchEvent
     data class Progress(val done: Int, val total: Int) : PatchEvent
 }
+
+class ModsWithoutLicenseException(message: String) : IllegalStateException(message)
 
 /**
  * Applies a prebuilt bundle to the user supplied source APK. Everything that runs here is a
@@ -72,6 +83,8 @@ class PatchEngine(private val workspace: File) {
         output: File,
         identity: SigningIdentity,
         packageNameOverride: String? = null,
+        mods: ModSelection = ModSelection.NONE,
+        dexVariant: DexPatchVariant? = null,
         onEvent: (PatchEvent) -> Unit,
     ): PatchResult {
         workspace.mkdirs()
@@ -111,19 +124,41 @@ class PatchEngine(private val workspace: File) {
             step("swf")
             val swfEntry = manifest.source.swfEntry
             val swfRaw = readEntry(source, swfEntry)
-            val swfOut = applySwfOperation(swfRaw, manifest.formatVersion, manifest.swf, bundleEntries)
+            val swfPatched = applySwfOperation(swfRaw, manifest.formatVersion, manifest.swf, bundleEntries)
+            val swfOut = SwfTransformations.applyMods(swfPatched, mods)
+            val finalSwfSha256 = PatchEngine.sha256(swfOut)
+            validateAirLicenseForSwf(finalSwfSha256, manifest)
+            val applied = mods.enabledLabels()
+            if (applied.isNotEmpty()) {
+                onEvent(PatchEvent.Message("Optional mods: ${applied.joinToString(", ")}"))
+            }
             onEvent(PatchEvent.Message("SWF: ${swfOut.size / 1024} KiB output"))
             done("swf")
 
             step("dex")
             val dexOut = mutableMapOf<String, ByteArray>()
+            var variantApplied = false
             for (dex in manifest.dexPatches) {
                 val input = readBundle(bundleEntries, "shell/${dex.entry}")
                 check(sha256(input) == dex.inputSha256) { "DEX ${dex.entry} inesperado no bundle" }
                 val patched = BsPatch.patch(input, readBundle(bundleEntries, dex.patch))
                 check(sha256(patched) == dex.outputSha256) { "DEX ${dex.entry} não confere após o patch" }
-                dexOut[dex.entry] = patched
+                val option = dexVariant
+                val final = if (option == null) {
+                    patched
+                } else {
+                    check(option.entry == dex.entry) { "Optional DEX option entry mismatch: ${option.entry}" }
+                    check(option.inputSha256 == dex.inputSha256) { "Optional DEX option input hash mismatch" }
+                    check(sha256(option.delta) == option.deltaSha256) { "Optional DEX option delta hash mismatch" }
+                    val variantPatched = BsPatch.patch(input, option.delta)
+                    check(sha256(variantPatched) == option.outputSha256) { "Optional DEX option output hash mismatch" }
+                    onEvent(PatchEvent.Message("Optional dex option: ${option.label}"))
+                    variantApplied = true
+                    variantPatched
+                }
+                dexOut[dex.entry] = final
             }
+            check(dexVariant == null || variantApplied) { "Optional DEX option entry not found in bundle" }
             onEvent(PatchEvent.Message("DEX: ${dexOut.size} arquivo(s) corrigido(s)"))
             done("dex")
 
@@ -165,7 +200,7 @@ class PatchEngine(private val workspace: File) {
                 entries[name] = dexOut[name] ?: data
             }
             entries.putAll(resources)
-            manifest.airLicense?.let { license ->
+            resolveAirLicense(finalSwfSha256, manifest)?.let { license ->
                 val data = readBundle(bundleEntries, license.bundlePath)
                 check(sha256(data) == license.sha256) { "AIR license inesperada no bundle" }
                 entries[license.entry] = data
@@ -353,6 +388,17 @@ class PatchEngine(private val workspace: File) {
         fun sha256(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(it) }
+    }
+}
+
+internal fun resolveAirLicense(finalSwfSha256: String, manifest: BundleManifest): AirLicense? =
+    manifest.airLicenses[finalSwfSha256]
+        ?: manifest.airLicense?.takeIf { finalSwfSha256 == manifest.swf.resultSha256 }
+
+internal fun validateAirLicenseForSwf(finalSwfSha256: String, manifest: BundleManifest) {
+    if (manifest.airLicense == null && manifest.airLicenses.isEmpty()) return
+    if (resolveAirLicense(finalSwfSha256, manifest) == null) {
+        throw ModsWithoutLicenseException("SWF modificado exige licença AIR própria")
     }
 }
 

@@ -45,6 +45,24 @@ class PatchEngineLicenseTest {
         assertTrue(error.message.orEmpty().contains("AIR license"))
     }
 
+    @Test
+    fun resolvesAirLicenseForMatchingSwfHashAndKeepsFallbackForUnmodded() {
+        val baseLicense = AirLicense(licenseEntry, licenseBundlePath, "base-sha")
+        val modLicense = AirLicense(licenseEntry, "license/mod.txt", "mod-sha")
+        val manifest = BundleManifest(
+            formatVersion = 2,
+            name = "resolve-test",
+            version = "1",
+            source = SourceSpec(emptyList(), emptyList(), swfEntry),
+            swf = SwfPatch(sourceSha256 = "src", resultSha256 = "unmodded-sha"),
+            airLicense = baseLicense,
+            airLicenses = mapOf("modded-sha" to modLicense),
+        )
+        assertEquals(modLicense, resolveAirLicense("modded-sha", manifest))
+        assertEquals(baseLicense, resolveAirLicense("unmodded-sha", manifest))
+        assertEquals(null, resolveAirLicense("unknown-sha", manifest))
+    }
+
     private fun patchedLicenseBytes(licenseSha256: String = PatchEngine.sha256(bundleLicense)): ByteArray {
         val directory = kotlin.io.path.createTempDirectory("at64-license-").toFile()
         try {
@@ -78,8 +96,12 @@ class PatchEngineLicenseTest {
             val bundle = writeBundle(directory, source, manifest, entries)
             val engine = PatchEngine(File(directory, "workspace"))
             val identity = SigningStore.loadOrCreate(File(directory, "keys"))
-            val output = engine.patch(source, bundle, File(directory, "out.apk"), identity) { }.output
+            val output = engine.patch(source, bundle, File(directory, "out.apk"), identity, mods = ModSelection.NONE) { }.output
             return ZipFile(output).use { apk ->
+                val swf = apk.getEntry(swfEntry)
+                check(swf != null) { "SWF missing from patched APK" }
+                val swfBytes = apk.getInputStream(swf).use { it.readBytes() }
+                assertEquals(manifest.swf.resultSha256, PatchEngine.sha256(swfBytes))
                 val entry = apk.getEntry(licenseEntry)
                 check(entry != null) { "AIR license missing from patched APK" }
                 apk.getInputStream(entry).use { it.readBytes() }

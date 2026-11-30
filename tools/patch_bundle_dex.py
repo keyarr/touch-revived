@@ -46,6 +46,7 @@ ACTIVITY_WRAPPER = "com/adobe/air/AndroidActivityWrapper.smali"
 ACTIVITY_WRAPPER_INSETS = "com/adobe/air/AndroidActivityWrapper$4.smali"
 SURFACE_CHANGED_MARKER = "->getRootWindowInsets()"
 API_LEVEL = "34"
+CUTOUT_MODES = ("shortEdges", "never")
 
 
 def sha256(data: bytes) -> str:
@@ -162,8 +163,10 @@ def patch_fullscreen_smali(smali_text: str) -> str:
     return smali_text[:method.start()] + patched_body + smali_text[method.end():]
 
 
-def patch_cutout_mode_smali(smali_text: str) -> str:
-    """Use AIR's supported short-edges cutout mode without changing its signed descriptor."""
+def patch_cutout_mode_smali(smali_text: str, mode: str = "shortEdges") -> str:
+    """Force one of AIR's supported cutout modes without changing its signed descriptor."""
+    if mode not in CUTOUT_MODES:
+        raise SystemExit(f"unknown cutout mode: {mode}")
     method = re.search(
         r"(?ms)^\.method public static displayCutoutMode\(\)Ljava/lang/String;\n.*?^\.end method$",
         smali_text,
@@ -171,14 +174,14 @@ def patch_cutout_mode_smali(smali_text: str) -> str:
     if not method:
         raise SystemExit("AIRRuntimeCheck.displayCutoutMode() not found")
     body = method.group()
-    if 'const-string v0, "shortEdges"' in body:
-        return smali_text
-    if "m_displayCutoutMode" not in body:
+    original_getter = "m_displayCutoutMode" in body
+    already_patched = any(f'const-string v0, "{known}"' in body for known in CUTOUT_MODES)
+    if not original_getter and not already_patched:
         raise SystemExit("AIR display cutout mode getter has an unexpected implementation")
     patched_body = (
         ".method public static displayCutoutMode()Ljava/lang/String;\n"
         "    .registers 1\n\n"
-        '    const-string v0, "shortEdges"\n\n'
+        f'    const-string v0, "{mode}"\n\n'
         "    return-object v0\n"
         ".end method"
     )
@@ -504,6 +507,18 @@ def main() -> None:
     parser.add_argument("--smali", type=pathlib.Path, default=None)
     parser.add_argument("--output", type=pathlib.Path, default=None, help="defaults to rewriting the bundle")
     parser.add_argument("--source", type=pathlib.Path, help="source APK required for AT64 input/output")
+    parser.add_argument(
+        "--cutout-mode",
+        choices=CUTOUT_MODES,
+        default="shortEdges",
+        help="cutout mode written into AIRRuntimeCheck; shortEdges (default) draws under the cutout, never avoids it",
+    )
+    parser.add_argument(
+        "--emit-delta",
+        type=pathlib.Path,
+        default=None,
+        help="write only the shell DEX bsdiff delta; do not rebuild the bundle",
+    )
     args = parser.parse_args()
 
     baksmali = resolve_jar(args.baksmali, "AIR_SDK", "lib/android/lib/baksmali.jar")
@@ -559,7 +574,7 @@ def main() -> None:
         if not runtime_check.is_file():
             raise SystemExit(f"{AIR_RUNTIME_CHECK} not found in {dex_patch['entry']}")
         original_runtime_check = runtime_check.read_text()
-        fixed_runtime_check = patch_cutout_mode_smali(original_runtime_check)
+        fixed_runtime_check = patch_cutout_mode_smali(original_runtime_check, args.cutout_mode)
         runtime_check.write_text(fixed_runtime_check)
         activity_wrapper = tree / ACTIVITY_WRAPPER
         if not activity_wrapper.is_file():
@@ -599,7 +614,7 @@ def main() -> None:
                 raise SystemExit("re-assembled DEX still needs the clearFullScreen fix")
             if patch_fullscreen_smali((check_tree / FULLSCREEN_RUNNABLE).read_text()) != (check_tree / FULLSCREEN_RUNNABLE).read_text():
                 raise SystemExit("re-assembled DEX still needs the fullscreen fix")
-            if patch_cutout_mode_smali((check_tree / AIR_RUNTIME_CHECK).read_text()) != (check_tree / AIR_RUNTIME_CHECK).read_text():
+            if patch_cutout_mode_smali((check_tree / AIR_RUNTIME_CHECK).read_text(), args.cutout_mode) != (check_tree / AIR_RUNTIME_CHECK).read_text():
                 raise SystemExit("re-assembled DEX still needs the cutout mode fix")
             if patch_edge_to_edge_smali((check_tree / ACTIVITY_WRAPPER).read_text()) != (check_tree / ACTIVITY_WRAPPER).read_text():
                 raise SystemExit("re-assembled DEX still needs the edge-to-edge fix")
@@ -625,6 +640,14 @@ def main() -> None:
             delta = bsdiff4.diff(shell_dex, fixed_bytes)
             if bsdiff4.patch(shell_dex, delta) != fixed_bytes:
                 raise SystemExit("regenerated delta does not reproduce the patched DEX")
+
+    if args.emit_delta is not None:
+        args.emit_delta.write_bytes(delta)
+        print(f"delta written to {args.emit_delta}")
+        print(f"  input:  {sha256(shell_dex)}")
+        print(f"  output: {sha256(fixed_bytes)}")
+        print(f"  delta:  {sha256(delta)} ({len(delta)} bytes)")
+        return
 
     if fixed_bytes == current_dex:
         if args.output is None:

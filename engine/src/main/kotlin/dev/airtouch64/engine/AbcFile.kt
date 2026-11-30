@@ -45,7 +45,16 @@ class AbcFile private constructor(
     private val strings: List<String>,
     private val namespaces: List<Namespace?>,
     private val multinames: List<Multiname?>,
+    private val intPool: List<PoolEntry>,
+    private val stringPool: List<PoolEntry>,
 ) {
+    private data class PoolEntry(
+        val offset: Int,
+        val width: Int,
+        val valueOffset: Int,
+        val valueLength: Int,
+    )
+
     data class PoolCounts(
         val ints: Int,
         val uints: Int,
@@ -264,6 +273,50 @@ class AbcFile private constructor(
     }
 
     fun stringIndex(value: String): Int? = strings.indexOf(value).takeIf { it > 0 }
+
+    fun stringValue(index: Int): String? = strings.getOrNull(index)
+
+    fun intValue(index: Int): Int? {
+        val entry = intPool.getOrNull(index) ?: return null
+        if (entry.offset < 0) return 0
+        return readU30(source, entry.offset)
+    }
+
+    fun intPoolPatch(index: Int, expected: Int, replacement: Int): BytePatch {
+        val entry = intPool.getOrNull(index)
+            ?: throw IllegalArgumentException("Invalid ABC int pool index: $index")
+        require(entry.offset >= 0) { "ABC int pool index 0 has no stored entry" }
+        require(intValue(index) == expected) { "ABC int pool entry $index is not $expected" }
+        return BytePatch(
+            entry.offset,
+            source.copyOfRange(entry.offset, entry.offset + entry.width),
+            encodeU30(replacement, entry.width),
+        )
+    }
+
+    fun stringPoolPatch(index: Int, expected: String, replacement: String): BytePatch {
+        val entry = stringPool.getOrNull(index)
+            ?: throw IllegalArgumentException("Invalid ABC string pool index: $index")
+        val actual = String(source, entry.valueOffset, entry.valueLength, Charsets.UTF_8)
+        require(actual == expected) { "ABC string pool entry $index is not $expected" }
+        val bytes = replacement.toByteArray(Charsets.UTF_8)
+        require(bytes.size == entry.valueLength) { "String replacement changes encoded length" }
+        return BytePatch(
+            entry.valueOffset,
+            source.copyOfRange(entry.valueOffset, entry.valueOffset + entry.valueLength),
+            bytes,
+        )
+    }
+
+    private fun readU30(bytes: ByteArray, offset: Int): Int {
+        var value = 0
+        for (shift in 0..28 step 7) {
+            val byte = bytes[offset + shift / 7].toInt() and 0xFF
+            value = value or ((byte and 0x7F) shl shift)
+            if (byte < 0x80) return value
+        }
+        throw IllegalArgumentException("Invalid ABC U30 at offset $offset")
+    }
 
     fun appendMethodBody(
         methodIndex: Int,
@@ -602,6 +655,8 @@ class AbcFile private constructor(
                 strings,
                 namespaceEntries,
                 multinames,
+                reader.intPoolLayout(),
+                reader.stringPoolLayout(),
             )
         }
     }
@@ -632,11 +687,15 @@ class AbcFile private constructor(
         private var bodyCountBytes = byteArrayOf()
         private var bodyEnd = -1
         private val traitLayouts = mutableListOf<TraitGroupLayout>()
+        private val intEntries = mutableListOf<PoolEntry>()
+        private val stringEntries = mutableListOf<PoolEntry>()
 
         fun poolLayout() = PoolLayout(
             stringCountOffset, stringCountBytes, stringEnd,
             multinameCountOffset, multinameCountBytes, multinameEnd,
         )
+        fun intPoolLayout(): List<PoolEntry> = intEntries.toList()
+        fun stringPoolLayout(): List<PoolEntry> = stringEntries.toList()
         fun methodLayout() = CountedSectionLayout(methodCountOffset, methodCountBytes, methodEnd)
         fun bodyLayout() = CountedSectionLayout(bodyCountOffset, bodyCountBytes, bodyEnd)
 
@@ -684,8 +743,15 @@ class AbcFile private constructor(
 
         fun u32Pool(): Int {
             val size = u30()
-            repeat(checkedCount((size - 1).coerceAtLeast(0))) { u32() }
-            return (size - 1).coerceAtLeast(0)
+            val count = checkedCount((size - 1).coerceAtLeast(0))
+            intEntries += PoolEntry(-1, 0, -1, 0)
+            repeat(count) {
+                val offset = position
+                u32()
+                val width = position - offset
+                intEntries += PoolEntry(offset, width, offset, width)
+            }
+            return count
         }
 
         fun fixedPool(width: Int): Int {
@@ -704,9 +770,14 @@ class AbcFile private constructor(
             val count = checkedCount((size - 1).coerceAtLeast(0))
             val result = ArrayList<String>(count + 1)
             result += ""
+            stringEntries += PoolEntry(-1, 0, -1, 0)
             repeat(count) {
+                val lengthOffset = position
                 val length = u30()
-                result += String(take(length), Charsets.UTF_8)
+                val valueOffset = position
+                val bytes = take(length)
+                stringEntries += PoolEntry(lengthOffset, position - lengthOffset, valueOffset, length)
+                result += String(bytes, Charsets.UTF_8)
             }
             stringEnd = position
             return result

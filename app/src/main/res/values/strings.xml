@@ -25,7 +25,7 @@
     <string name="version">Ver. %1$s</string>
     <string name="install_note">O APK de saída usa uma chave gerada neste aparelho. Para instalar, desinstale antes a versão assinada pela Adobe.</string>
     <string name="apply_patches">Aplicar patches</string>
-    <string name="apk_download_options">Você pode obter aqui:</string>
+    <string name="apk_download_options">Você pode obtê-lo aqui:</string>
     <string name="third_party_disclaimer">O Air Touch 64 não tem vínculo, patrocínio ou afiliação com o APKMirror ou o APKPure. Os links levam a sites de terceiros.</string>
     <string name="close">Fechar</string>
     <string name="applying_patches">Aplicando patches</string>
@@ -52,7 +52,7 @@
     <string name="step_validate">Validar APK</string>
     <string name="step_validate_description">Confere hash e arquivos esperados do PS Touch.</string>
     <string name="step_swf">Patch do SWF</string>
-    <string name="step_swf_description">Aplica startup, splash, camera e sync no TTPixel.swf.</string>
+    <string name="step_swf_description">Aplica startup, splash, câmera e sync no TTPixel.swf.</string>
     <string name="step_dex">Insets Android 16</string>
     <string name="step_dex_description">Corrige barras e área de gestos no runtime AIR.</string>
     <string name="step_resources">Recursos</string>
@@ -61,4 +61,33 @@
     <string name="step_assemble_description">Runtime ARM64, extensão nativa e alinhamento.</string>
     <string name="step_sign">Assinar</string>
     <string name="step_sign_description">Assina com a chave do manager e verifica.</string>
+    <string name="mods_title">Opções adicionais</string>
+    <string name="mods_canvas_title">Canvas/importação ampliados</string>
+    <string name="mods_canvas_description">Remove os limites de canvas e importação (até 8192 px).</string>
+    <string name="mods_layers_title">Mais camadas em 4K</string>
+    <string name="mods_layers_description">Aumenta o orçamento de pixels; o ganho real depende da RAM do dispositivo.</string>
+    <string name="mods_zoom_title">Zoom máximo 96x</string>
+    <string name="mods_zoom_description" formatted="false">Sobe o teto de zoom de 4x para 96x (9600%). O 1:1 (100%) já era possível antes.</string>
+    <string name="mods_notice">Experimental:</string>
+    <string name="mods_canvas_notice">Limites de 8192 px podem causar instabilidade.</string>
+    <string name="mods_layers_notice">Orçamento maior de pixels pode elevar o uso de RAM e causar fechamentos.</string>
+    <string name="mods_zoom_notice">Zoom acima de 4x pode reduzir a nitidez ou a fluidez.</string>
+    <string name="mods_without_license">Estas opções alteram o SWF e a licença AIR está vinculada ao SWF original. Um APK gerado com mods vai mostrar o aviso de segurança do AIR e pode não abrir. Desative as opções ou gere um APK sem mods.</string>
+    <string name="cutout_title">Evitar recorte da câmera</string>
+    <string name="cutout_description">Muda o modo do recorte de shortEdges para never: o conteúdo evita a área da câmera.</string>
+    <string name="cutout_notice">Essa opção reduz a área útil da tela.</string>
+    <string name="entries_count">%1$d arquivos</string>
+    <string name="start_patch_arm64">Iniciar patch ARM64</string>
+    <string name="copy">Copiar</string>
+    <string name="output_file">Arquivo de saída</string>
+    <string name="final_size">Tamanho final</string>
+    <string name="total_entries">Entradas totais</string>
+    <string name="total_entries_count">%1$d entradas</string>
+    <string name="package_sha256">SHA-256 do pacote</string>
+    <string name="key_fingerprint">Fingerprint da chave</string>
+    <string name="process_another_apk">Processar outro APK</string>
+    <string name="diagnostic_label">Diagnóstico Air Touch 64</string>
+    <string name="copy_diagnostic">Copiar diagnóstico</string>
+    <string name="back_to_start">Voltar ao início</string>
+    <string name="copied">Copiado</string>
 </resources>

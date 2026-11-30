@@ -18,6 +18,7 @@ data class BundleManifest(
     val steps: List<PatchStepInfo> = emptyList(),
     val packageName: String? = null,
     val airLicense: AirLicense? = null,
+    val airLicenses: Map<String, AirLicense> = emptyMap(),
 )
 
 @Serializable

@@ -7,7 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.airtouch64.engine.ApkVariant
 import dev.airtouch64.engine.BundleHeader
+import dev.airtouch64.engine.ModSelection
+import dev.airtouch64.engine.ModsWithoutLicenseException
 import dev.airtouch64.engine.PatchEvent
 import dev.airtouch64.engine.PatchResult
 import dev.airtouch64.engine.SourceInspection
@@ -19,6 +22,8 @@ import java.io.File
 data class BundleSelection(val file: File, val name: String, val header: BundleHeader)
 data class SourceSelection(val file: File, val name: String, val inspection: SourceInspection)
 
+enum class OptionKind { CANVAS_IMPORT, MORE_LAYERS_4K, MAX_ZOOM, AVOID_CUTOUT }
+
 sealed interface UiState {
     data object Loading : UiState
     data class Home(
@@ -27,6 +32,9 @@ sealed interface UiState {
         val source: SourceSelection? = null,
         val importingSource: Boolean = false,
         val error: String? = null,
+        val variant: ApkVariant = ApkVariant.UNKNOWN,
+        val mods: ModSelection = ModSelection.NONE,
+        val avoidCutout: Boolean = false,
     ) : UiState
     data class Running(val header: BundleHeader, val currentStep: String?, val completed: Set<String>, val log: List<String>) : UiState
     data class Done(val result: PatchResult) : UiState
@@ -56,10 +64,38 @@ class PatchViewModel(application: Application) : AndroidViewModel(application) {
             state = result.fold(
                 { (file, details, bundle) ->
                     val (name, inspection) = details
-                    home.copy(source = SourceSelection(file, name, inspection), bundle = bundle, importingSource = false)
+                    val sourceChanged = home.source?.inspection?.sha256 != inspection.sha256
+                    home.copy(
+                        source = SourceSelection(file, name, inspection),
+                        bundle = bundle,
+                        importingSource = false,
+                        variant = ApkVariant.detectVariant(inspection.sha256),
+                        mods = if (sourceChanged) ModSelection.NONE else home.mods,
+                        avoidCutout = if (sourceChanged) false else home.avoidCutout,
+                    )
                 },
                 { error -> home.copy(importingSource = false, error = error.message ?: getApplication<Application>().getString(R.string.import_failed)) },
             )
+        }
+    }
+
+    fun setOption(kind: OptionKind, enabled: Boolean) {
+        val home = state as? UiState.Home ?: return
+        when (kind) {
+            OptionKind.CANVAS_IMPORT, OptionKind.MORE_LAYERS_4K, OptionKind.MAX_ZOOM -> {
+                if (home.variant != ApkVariant.V177) return
+                val mods = when (kind) {
+                    OptionKind.CANVAS_IMPORT -> home.mods.copy(canvasImport = enabled)
+                    OptionKind.MORE_LAYERS_4K -> home.mods.copy(moreLayers4k = enabled)
+                    OptionKind.MAX_ZOOM -> home.mods.copy(maxZoom = enabled)
+                    OptionKind.AVOID_CUTOUT -> return
+                }
+                state = home.copy(mods = mods)
+            }
+            OptionKind.AVOID_CUTOUT -> {
+                if (home.variant != ApkVariant.V137 && home.variant != ApkVariant.V177) return
+                state = home.copy(avoidCutout = enabled)
+            }
         }
     }
 
@@ -74,7 +110,7 @@ class PatchViewModel(application: Application) : AndroidViewModel(application) {
                 val identity = withContext(Dispatchers.IO) { repository.identity() }
                 val log = mutableListOf<String>(); val completed = mutableSetOf<String>(); var current: String? = null
                 val result = withContext(Dispatchers.IO) {
-                    repository.patch(source.file, bundle.file, identity) { event ->
+                    repository.patch(source.file, bundle.file, identity, home.mods, home.avoidCutout) { event ->
                         when (event) {
                             is PatchEvent.Step -> when (event.state) {
                                 PatchEvent.Step.State.RUNNING -> { current = event.id; log += header.steps.firstOrNull { it.id == event.id }?.name ?: event.id }
@@ -90,7 +126,12 @@ class PatchViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 state = UiState.Done(result)
             } catch (error: Exception) {
-                state = UiState.Failed(error.message ?: getApplication<Application>().getString(R.string.unknown_failure), (state as? UiState.Running)?.log.orEmpty())
+                val message = if (error is ModsWithoutLicenseException) {
+                    getApplication<Application>().getString(R.string.mods_without_license)
+                } else {
+                    error.message ?: getApplication<Application>().getString(R.string.unknown_failure)
+                }
+                state = UiState.Failed(message, (state as? UiState.Running)?.log.orEmpty())
             }
         }
     }
