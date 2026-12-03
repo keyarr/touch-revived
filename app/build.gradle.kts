@@ -17,10 +17,10 @@ fun releaseSigningProperty(name: String, environmentName: String): String? =
     releaseSigningProperties.getProperty(name)
         ?: providers.environmentVariable(environmentName).orNull
 
-val releaseStoreFile = releaseSigningProperty("storeFile", "AIRTOUCH_RELEASE_STORE_FILE")
-val releaseStorePassword = releaseSigningProperty("storePassword", "AIRTOUCH_RELEASE_STORE_PASSWORD")
-val releaseKeyAlias = releaseSigningProperty("keyAlias", "AIRTOUCH_RELEASE_KEY_ALIAS")
-val releaseKeyPassword = releaseSigningProperty("keyPassword", "AIRTOUCH_RELEASE_KEY_PASSWORD")
+val releaseStoreFile = releaseSigningProperty("storeFile", "TOUCHREVIVED_RELEASE_STORE_FILE")
+val releaseStorePassword = releaseSigningProperty("storePassword", "TOUCHREVIVED_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningProperty("keyAlias", "TOUCHREVIVED_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningProperty("keyPassword", "TOUCHREVIVED_RELEASE_KEY_PASSWORD")
 val releaseSigningConfigured = !releaseStoreFile.isNullOrBlank() &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
@@ -28,15 +28,15 @@ val releaseSigningConfigured = !releaseStoreFile.isNullOrBlank() &&
     rootProject.file(releaseStoreFile.orEmpty()).isFile
 
 android {
-    namespace = "dev.airtouch64.app"
+    namespace = "dev.touchrevived.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.airtouch64"
+        applicationId = "dev.touchrevived"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 10
+        versionName = "0.1.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -76,6 +76,12 @@ android {
 
     androidResources {
         noCompress += "zip"
+    }
+
+    lint {
+        // tools/check_strings.py compares placeholders and plurals; lint keeps a new
+        // language from silently shipping with keys missing.
+        error += "MissingTranslation"
     }
 
     packaging {

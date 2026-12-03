@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Touch Revived</string>
+    <string name="save_destination_unavailable">Место сохранения недоступно</string>
+    <string name="apk_saved">APK сохранён</string>
+    <string name="save_failed">Не удалось сохранить: %1$s</string>
+    <string name="allow_unknown_apps">Разрешить этому приложению устанавливать неизвестные приложения</string>
+    <string name="no_installer">Нет доступного установщика</string>
+    <string name="patch_bundle">Бандл патчей</string>
+    <string name="choose_bundle">Выбрать бандл</string>
+    <string name="change_bundle">Сменить бандл</string>
+    <string name="import_bundle_first">Сначала импортируйте бандл, затем исходный APK</string>
+    <string name="bundle_details">%1$s · версия %2$s · %3$d MiB</string>
+    <string name="source_apk">Исходный APK</string>
+    <string name="supported_version">Поддерживаются Photoshop Touch 1.3.7 (портрет) и 1.7.7 (ландшафт)</string>
+    <string name="choose_apk">Выбрать APK</string>
+    <string name="change_apk">Сменить APK</string>
+    <string name="no_apk">У меня нет APK</string>
+    <string name="reading_apk">Чтение и проверка APK…</string>
+    <string name="apk_compatible">Совместимый APK</string>
+    <string name="apk_incompatible">APK несовместим с этим бандлом</string>
+    <string name="missing_files">Отсутствующие файлы: %1$s</string>
+    <string name="source_details">SHA-256 %1$s… · %2$d MiB · %3$d записей</string>
+    <string name="included_patches">Включённые патчи</string>
+    <string name="version">Версия %1$s</string>
+    <string name="install_note">Выходной APK подписан ключом, созданным на этом устройстве. Перед установкой удалите версию, подписанную Adobe.</string>
+    <string name="apply_patches">Применить патчи</string>
+    <string name="apk_download_options">APK можно получить здесь:</string>
+    <string name="third_party_disclaimer">Touch Revived не связан с APKMirror и APKPure, не спонсируется и не аффилирован с ними. Эти ссылки ведут на сторонние сайты.</string>
+    <string name="close">Закрыть</string>
+    <string name="applying_patches">Применение патчей</string>
+    <string name="do_not_close">Не закрывайте приложение во время обработки.</string>
+    <string name="step_done">Готово · %1$s</string>
+    <string name="step_running">Выполняется · %1$s</string>
+    <string name="log">Журнал</string>
+    <string name="waiting">Ожидание…</string>
+    <string name="apk_ready">APK готов</string>
+    <string name="patches_applied">Патчи применены, файл готов.</string>
+    <string name="file">Файл</string>
+    <string name="size">Размер</string>
+    <string name="entries">Записи</string>
+    <string name="signature">Подпись</string>
+    <string name="install">Установить</string>
+    <string name="save_apk">Сохранить APK</string>
+    <string name="back">Назад</string>
+    <string name="could_not_complete">Не удалось завершить</string>
+    <string name="invalid_bundle">Недопустимый бандл</string>
+    <string name="invalid_bundle_details">Недопустимый бандл: %1$s</string>
+    <string name="import_failed">Ошибка импорта</string>
+    <string name="unknown_failure">Неизвестная ошибка</string>
+    <string name="open_apk_failed">Не удалось открыть выбранный APK</string>
+    <string name="step_validate">Проверка APK</string>
+    <string name="step_validate_description">Проверяет хеш и нужные файлы PS Touch.</string>
+    <string name="step_swf">Патч SWF</string>
+    <string name="step_swf_description">Исправляет запуск, заставку, камеру и синхронизацию в TTPixel.swf.</string>
+    <string name="step_dex">Insets Android 16</string>
+    <string name="step_dex_description">Исправляет системные панели и область жестов в рантайме AIR.</string>
+    <string name="step_resources">Ресурсы</string>
+    <string name="step_resources_description">Тексты, экран «О программе», шейдеры и брендинг.</string>
+    <string name="step_assemble">Сборка APK</string>
+    <string name="step_assemble_description">Рантайм ARM64, нативное расширение и выравнивание.</string>
+    <string name="step_sign">Подпись</string>
+    <string name="step_sign_description">Подписывает ключом менеджера и проверяет.</string>
+    <string name="mods_title">Дополнительные параметры</string>
+    <string name="mods_canvas_title">Расширенный холст и импорт</string>
+    <string name="mods_canvas_description">Снимает ограничения холста и импорта (до 8192 px).</string>
+    <string name="mods_layers_title">Больше слоёв в 4K</string>
+    <string name="mods_layers_description">Увеличивает бюджет пикселей; реальный прирост зависит от ОЗУ устройства.</string>
+    <string name="mods_zoom_title">Максимальный зум 96x</string>
+    <string name="mods_zoom_description" formatted="false">Поднимает предел зума с 4x до 96x (9600%). 1:1 (100%) был доступен и раньше.</string>
+    <string name="mods_notice">Экспериментально:</string>
+    <string name="mods_canvas_notice">Ограничения 8192 px могут вызывать нестабильность.</string>
+    <string name="mods_layers_notice">Больший бюджет пикселей может увеличить расход ОЗУ и вызывать закрытия.</string>
+    <string name="mods_zoom_notice">Зум выше 4x может снизить резкость или плавность.</string>
+    <string name="mods_without_license">Эти параметры изменяют SWF, а лицензия AIR привязана к исходному SWF. APK с модами покажет предупреждение безопасности AIR и может не открыться. Отключите параметры или соберите APK без модов.</string>
+    <string name="cutout_title">Обходить вырез камеры</string>
+    <string name="cutout_description">Меняет режим выреза с shortEdges на never: содержимое обходит область камеры.</string>
+    <string name="cutout_notice">Этот параметр уменьшает полезную площадь экрана.</string>
+    <string name="entries_count">%1$d файлов</string>
+    <string name="start_patch_arm64">Запустить патч ARM64</string>
+    <string name="copy">Копировать</string>
+    <string name="output_file">Выходной файл</string>
+    <string name="final_size">Итоговый размер</string>
+    <string name="total_entries">Всего записей</string>
+    <string name="total_entries_count">%1$d записей</string>
+    <string name="package_sha256">SHA-256 пакета</string>
+    <string name="key_fingerprint">Отпечаток ключа</string>
+    <string name="process_another_apk">Обработать другой APK</string>
+    <string name="diagnostic_label">Диагностика Touch Revived</string>
+    <string name="copy_diagnostic">Копировать диагностику</string>
+    <string name="back_to_start">Вернуться в начало</string>
+    <string name="copied">Скопировано</string>
+
+    <!-- Строки журнала: коды приходят из движка, текст живёт здесь. -->
+    <string name="log_source_verified">Источник проверен: %1$s</string>
+    <string name="log_mods_applied">Применены моды: %1$s</string>
+    <string name="log_swf_output">SWF: %1$s KiB</string>
+    <string name="log_dex_option">Параметр DEX: %1$s</string>
+    <string name="log_package_renamed">Пакет: %1$s → %2$s</string>
+    <string name="log_apk_assembled">APK собран: %1$s MiB, всего записей: %2$s</string>
+    <plurals name="log_dex_patched">
+        <item quantity="one">DEX: исправлен %1$d файл</item>
+        <item quantity="few">DEX: исправлено %1$d файла</item>
+        <item quantity="many">DEX: исправлено %1$d файлов</item>
+        <item quantity="other">DEX: исправлено %1$d файла</item>
+    </plurals>
+    <plurals name="log_resources">
+        <item quantity="one">Ресурсы: %1$d файл</item>
+        <item quantity="few">Ресурсы: %1$d файла</item>
+        <item quantity="many">Ресурсы: %1$d файлов</item>
+        <item quantity="other">Ресурсы: %1$d файла</item>
+    </plurals>
+    <plurals name="log_signed">
+        <item quantity="one">Подписано и проверено (%1$d сертификат)</item>
+        <item quantity="few">Подписано и проверено (%1$d сертификата)</item>
+        <item quantity="many">Подписано и проверено (%1$d сертификатов)</item>
+        <item quantity="other">Подписано и проверено (%1$d сертификата)</item>
+    </plurals>
+
+    <!-- Имена, используемые в строках журнала. -->
+    <string name="mod_canvas_import">холст и импорт</string>
+    <string name="mod_more_layers_4k">больше слоёв в 4K</string>
+    <string name="mod_max_zoom">максимальный зум</string>
+    <string name="dex_option_avoid_cutout">обход выреза камеры</string>
+
+    <!-- Заголовки ошибок; технические детали остаются в диагностике. -->
+    <string name="error_source_unsupported">Этот APK не поддерживается бандлом.</string>
+    <string name="error_source_missing_entries">В APK отсутствуют нужные файлы.</string>
+    <string name="error_bundle_invalid">Бандл патчей недопустим или не соответствует этому APK.</string>
+    <string name="error_air_license">Для этих модов нужна собственная лицензия AIR.</string>
+    <string name="error_dex_hash">Проверка DEX не удалась.</string>
+    <string name="error_resource_mismatch">Проверка ресурсов не удалась.</string>
+    <string name="error_assemble_failed">Не удалось собрать APK.</string>
+    <string name="error_sign_failed">Не удалось подписать или проверить APK.</string>
+</resources>

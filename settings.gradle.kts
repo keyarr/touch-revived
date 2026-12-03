@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "air-touch-64"
+rootProject.name = "touch-revived"
 include(":app")
 include(":engine")

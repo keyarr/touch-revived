@@ -16,7 +16,7 @@ kotlin {
 }
 
 application {
-    mainClass.set("dev.airtouch64.engine.MainKt")
+    mainClass.set("dev.touchrevived.engine.MainKt")
 }
 
 dependencies {
@@ -35,7 +35,7 @@ tasks.register<JavaExec>("transformSwf") {
     group = "application"
     description = "Apply the audited local SWF transformation"
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("dev.airtouch64.engine.SwfTransformMainKt")
+    mainClass.set("dev.touchrevived.engine.SwfTransformMainKt")
     val input = providers.gradleProperty("swfInput")
     val output = providers.gradleProperty("swfOutput")
     val mode = providers.gradleProperty("swfMode")

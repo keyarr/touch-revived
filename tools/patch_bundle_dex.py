@@ -637,7 +637,7 @@ def main() -> None:
     if sha256(current_dex) != dex_patch["outputSha256"]:
         raise SystemExit(f"{patch_name} does not reproduce the manifest output hash")
 
-    with tempfile.TemporaryDirectory(prefix="airtouch-dex-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="touchrevived-dex-") as temporary:
         work = pathlib.Path(temporary)
         current = work / dex_patch["entry"]
         current.write_bytes(current_dex)

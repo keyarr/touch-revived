@@ -1,0 +1,106 @@
+package dev.touchrevived.app
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import dev.touchrevived.engine.BundleHeader
+import dev.touchrevived.engine.DexPatchVariant
+import dev.touchrevived.engine.ModSelection
+import dev.touchrevived.engine.PatchEngine
+import dev.touchrevived.engine.PatchEvent
+import dev.touchrevived.engine.PatchResult
+import dev.touchrevived.engine.SigningIdentity
+import dev.touchrevived.engine.SigningStore
+import dev.touchrevived.engine.SourceInspection
+import java.io.File
+import java.security.MessageDigest
+
+private data class CutoutVariantSpec(
+    val asset: String,
+    val deltaSha256: String,
+    val inputSha256: String,
+    val outputSha256: String,
+)
+
+class PatchRepository(private val context: Context) {
+    private val engine = PatchEngine(File(context.cacheDir, "engine"))
+    private val bundles = listOf("bundle.at64" to "bundle-1.3.7.at64", "bundle-1.7.7.at64" to "bundle-1.7.7.at64")
+    private val cutoutVariants = mapOf(
+        "bundle-1.3.7.at64" to CutoutVariantSpec(
+            "dex-cutout-never-137.bsdiff",
+            "f0763a54535979deff9fed8adf29931847aaf62dca25842da2657ac3c0d48d8d",
+            "e6f570a9d885e00ea228e959cfae3b073e7fd317c82ed8dcc839e846d31878ad",
+            "be838ea3cb7c2a507ee3a6e318f7704807ecdf7a166e43b13e1bed207fa79837",
+        ),
+        "bundle-1.7.7.at64" to CutoutVariantSpec(
+            "dex-cutout-never-177.bsdiff",
+            "5ba729497cf1830a31bdf8bb0b6f346dbc3d5c7a57c3e5377c7560a6276fca0a",
+            "4840abd587ef6e0a7973e4af904535831f096b9cea951e3834b2920d741e55a4",
+            "29c5b89241dfae2dfe369430f4853ff5d0764691fb781a65676b3fb3aeec1437",
+        ),
+    )
+
+    fun loadSavedBundles(): List<BundleSelection> {
+        val dir = File(context.filesDir, "bundle").apply { mkdirs() }
+        return bundles.map { (asset, name) ->
+            val file = File(dir, name)
+            context.assets.open(asset).use { input -> file.outputStream().use(input::copyTo) }
+            val header = engine.readHeader(file)
+            BundleSelection(file, header.name, header)
+        }
+    }
+
+    fun selectBundle(source: File, bundles: List<BundleSelection>): BundleSelection? {
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(source.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        return bundles.firstOrNull { sha256 in it.header.source.sha256 }
+    }
+
+    fun displayName(uri: Uri): String {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0)?.takeIf(String::isNotBlank)?.let { name -> return name }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "source.apk"
+    }
+
+    fun importSource(uri: Uri, name: String): File {
+        val dir = File(context.cacheDir, "source").apply { mkdirs() }
+        val target = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "source.apk" })
+        context.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use(input::copyTo) }
+            ?: error(context.getString(R.string.open_apk_failed))
+        return target
+    }
+
+    fun inspect(source: File, header: BundleHeader): SourceInspection = engine.inspect(source, header)
+    fun identity(): SigningIdentity = SigningStore.loadOrCreate(File(context.filesDir, "signing"))
+
+    fun cutoutVariantFor(bundle: File): DexPatchVariant {
+        val spec = cutoutVariants[bundle.name] ?: error("Unsupported bundle for cutout option: ${bundle.name}")
+        val delta = context.assets.open(spec.asset).use { it.readBytes() }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(delta).joinToString("") { "%02x".format(it) }
+        check(sha256 == spec.deltaSha256) { "Cutout delta hash mismatch for ${bundle.name}" }
+        return DexPatchVariant("classes.dex", delta, spec.inputSha256, spec.outputSha256, spec.deltaSha256, "avoid_cutout")
+    }
+
+    fun patch(
+        source: File,
+        bundle: File,
+        identity: SigningIdentity,
+        mods: ModSelection = ModSelection.NONE,
+        avoidCutout: Boolean = false,
+        onEvent: (PatchEvent) -> Unit,
+    ): PatchResult {
+        val dir = File(context.filesDir, "patched").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dexVariant = if (avoidCutout) cutoutVariantFor(bundle) else null
+        return engine.patch(
+            source,
+            bundle,
+            File(dir, "ps-touch-revived-$stamp.apk"),
+            identity,
+            mods = mods,
+            dexVariant = dexVariant,
+            onEvent = onEvent,
+        )
+    }
+}

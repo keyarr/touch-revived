@@ -15,3 +15,5 @@ bundle.at64
 *.enc
 __pycache__/
 *.pyc
+# Local project status notes
+docs/STATUS.md
