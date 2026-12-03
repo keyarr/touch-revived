@@ -6,8 +6,17 @@ delta so the generated PS Touch APK enters fullscreen on Android builds that rep
 display frame, uses the display cutout's short edges, applies edge-to-edge and WindowInsetsController
 immersive bars on API 30+, keeps HideSystemUI on WindowInsetsController for API 30+, neutralizes
 clearFullScreen() so FLAG_FULLSCREEN is not stripped, keeps the canvas aligned with touch input
-when Android's navigation bar is visible, and only registers window panning from
-``onApplyWindowInsets`` when an IME is actually visible.
+when Android's navigation bar is visible, only registers window panning from
+``onApplyWindowInsets`` when an IME is actually visible, and lets the 1.7.7 canvas follow device
+rotation.
+
+PS Touch 1.7.7 locks Android to one fixed orientation at startup, both through its ANE bridge
+(``FnSetRequestedOrientation``, called via ``TTNEUtils.requestedOrientation``) and, when the
+extension is unavailable, through AIR's own ``OrientationManager`` (the ``aspectRatio`` metadata).
+On a phone either path pins the app to a single landscape position, so rotating the device does
+nothing. Both paths are rewritten to request ``SCREEN_ORIENTATION_SENSOR_LANDSCAPE``, which keeps
+the landscape-only UI intact and lets Android rotate it between both landscape directions.
+Because these are DEX changes, the SWF bytes and their AIR license stay valid.
 
 Background: AIR's ``AIRWindowSurfaceView.surfaceChanged()`` treats every same-orientation height
 shrink as a soft keyboard resize, and ``AndroidActivityWrapper$4.onApplyWindowInsets()`` registers
@@ -44,7 +53,10 @@ FULLSCREEN_RUNNABLE = "com/adobe/air/AIRWindowSurfaceView$4.smali"
 AIR_RUNTIME_CHECK = "com/harman/services/AIRRuntimeCheck.smali"
 ACTIVITY_WRAPPER = "com/adobe/air/AndroidActivityWrapper.smali"
 ACTIVITY_WRAPPER_INSETS = "com/adobe/air/AndroidActivityWrapper$4.smali"
+ORIENTATION_BRIDGE = "com/adobe/ttpixel/extension/utils/FnSetRequestedOrientation.smali"
+ORIENTATION_MANAGER = "com/adobe/air/OrientationManager.smali"
 SURFACE_CHANGED_MARKER = "->getRootWindowInsets()"
+SCREEN_ORIENTATION_SENSOR_LANDSCAPE = 0x6
 API_LEVEL = "34"
 CUTOUT_MODES = ("shortEdges", "never")
 
@@ -483,6 +495,82 @@ def patch_clear_fullscreen_smali(smali_text: str) -> str:
     return smali_text[:method.start()] + patched + smali_text[method.end():]
 
 
+def patch_requested_orientation_smali(smali_text: str) -> str:
+    """Request sensor landscape instead of the fixed orientation chosen by the PS Touch SWF."""
+    method = re.search(
+        r"(?ms)^\.method public call\(Lcom/adobe/fre/FREContext;\[Lcom/adobe/fre/FREObject;\)"
+        r"Lcom/adobe/fre/FREObject;\n"
+        r"(.*?)"
+        r"^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("FnSetRequestedOrientation.call() not found")
+
+    body = method.group(1)
+    if "Lcom/adobe/fre/FREObject;->getAsInt()I" not in body:
+        if f"const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}" in body:
+            return smali_text
+        raise SystemExit("FnSetRequestedOrientation.call() has an unexpected implementation")
+
+    argument = re.search(
+        r"    const/4 (?P<register>v\d+), 0x0\n\n"
+        r"    aget-object p2, p2, (?P=register)\n\n"
+        r"    invoke-virtual \{p2\}, Lcom/adobe/fre/FREObject;->getAsInt\(\)I\n\n"
+        r"    move-result p2\n",
+        body,
+    )
+    if not argument:
+        raise SystemExit("FnSetRequestedOrientation.call() argument read not found")
+
+    patched_body = (
+        body[:argument.start()]
+        + f"    const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}\n"
+        + body[argument.end():]
+    )
+    patched = (
+        ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+        + patched_body
+        + ".end method"
+    )
+    return smali_text[:method.start()] + patched + smali_text[method.end():]
+
+
+def patch_orientation_manager_smali(smali_text: str) -> str:
+    """Make every AIR orientation request sensor landscape instead of a fixed orientation."""
+    method = re.search(
+        r"(?ms)^\.method public setRequestedOrientationByReflection\(Landroid/app/Activity;I\)V\n"
+        r"    \.registers \d+\n"
+        r"(?P<body>.*?)^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("OrientationManager.setRequestedOrientationByReflection() not found")
+
+    body = method.group("body")
+    if f"const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}" in body:
+        return smali_text
+    if 'const-string v0, "android.app.Activity"' not in body:
+        raise SystemExit(
+            "OrientationManager.setRequestedOrientationByReflection() has an unexpected implementation"
+        )
+
+    patched_body = (
+        f"    const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}\n"
+        + body
+    )
+    patched = (
+        ".method public setRequestedOrientationByReflection(Landroid/app/Activity;I)V\n"
+        + method.group(0)
+        .split("\n", 1)[1]
+        .split("\n", 1)[0]
+        + "\n"
+        + patched_body
+        + ".end method"
+    )
+    return smali_text[:method.start()] + patched + smali_text[method.end():]
+
+
 def disassemble(baksmali: pathlib.Path, dex: pathlib.Path, out: pathlib.Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -588,6 +676,18 @@ def main() -> None:
         original_activity_insets = activity_insets.read_text()
         fixed_activity_insets = patch_window_insets_panning_smali(original_activity_insets)
         activity_insets.write_text(fixed_activity_insets)
+        orientation_bridge = tree / ORIENTATION_BRIDGE
+        if not orientation_bridge.is_file():
+            raise SystemExit(f"{ORIENTATION_BRIDGE} not found in {dex_patch['entry']}")
+        original_orientation_bridge = orientation_bridge.read_text()
+        fixed_orientation_bridge = patch_requested_orientation_smali(original_orientation_bridge)
+        orientation_bridge.write_text(fixed_orientation_bridge)
+        orientation_manager = tree / ORIENTATION_MANAGER
+        if not orientation_manager.is_file():
+            raise SystemExit(f"{ORIENTATION_MANAGER} not found in {dex_patch['entry']}")
+        original_orientation_manager = orientation_manager.read_text()
+        fixed_orientation_manager = patch_orientation_manager_smali(original_orientation_manager)
+        orientation_manager.write_text(fixed_orientation_manager)
 
         if (
             fixed_surface == original_text
@@ -595,6 +695,8 @@ def main() -> None:
             and fixed_runtime_check == original_runtime_check
             and fixed_activity_wrapper == original_activity_wrapper
             and fixed_activity_insets == original_activity_insets
+            and fixed_orientation_bridge == original_orientation_bridge
+            and fixed_orientation_manager == original_orientation_manager
         ):
             fixed_bytes = current_dex
             delta = payload[patch_name]
@@ -620,12 +722,18 @@ def main() -> None:
                 raise SystemExit("re-assembled DEX still needs the edge-to-edge fix")
             if patch_window_insets_panning_smali((check_tree / ACTIVITY_WRAPPER_INSETS).read_text()) != (check_tree / ACTIVITY_WRAPPER_INSETS).read_text():
                 raise SystemExit("re-assembled DEX still needs the window insets panning fix")
+            if patch_requested_orientation_smali((check_tree / ORIENTATION_BRIDGE).read_text()) != (check_tree / ORIENTATION_BRIDGE).read_text():
+                raise SystemExit("re-assembled DEX still needs the orientation bridge fix")
+            if patch_orientation_manager_smali((check_tree / ORIENTATION_MANAGER).read_text()) != (check_tree / ORIENTATION_MANAGER).read_text():
+                raise SystemExit("re-assembled DEX still needs the orientation manager fix")
             intended = {
                 SURFACE_VIEW,
                 FULLSCREEN_RUNNABLE,
                 AIR_RUNTIME_CHECK,
                 ACTIVITY_WRAPPER,
                 ACTIVITY_WRAPPER_INSETS,
+                ORIENTATION_BRIDGE,
+                ORIENTATION_MANAGER,
             }
             changed = [
                 path.relative_to(tree).as_posix()
@@ -651,7 +759,7 @@ def main() -> None:
 
     if fixed_bytes == current_dex:
         if args.output is None:
-            print("bundle already carries the surfaceChanged, fullscreen, cutout, edge-to-edge, HideSystemUI, clearFullScreen and window-insets panning fixes; nothing to do")
+            print("bundle already carries the surfaceChanged, fullscreen, cutout, edge-to-edge, HideSystemUI, clearFullScreen, window-insets panning and orientation fixes; nothing to do")
             return
         args.output.write_bytes(args.bundle.read_bytes())
         print(f"bundle already patched; copied unchanged to {args.output}")
@@ -681,7 +789,7 @@ def main() -> None:
     print(f"  {dex_patch['entry']}: {sha256(current_dex)} -> {sha256(fixed_bytes)}")
     print(f"  {patch_name}: {len(payload[patch_name])} -> {len(delta)} bytes")
     print(f"  manifest output hash updated")
-    print(f"  surfaceChanged, fullscreen, cutout mode, edge-to-edge, HideSystemUI, clearFullScreen and window-insets panning fixes: applied in AIR DEX")
+    print(f"  surfaceChanged, fullscreen, cutout mode, edge-to-edge, HideSystemUI, clearFullScreen, window-insets panning and sensor-landscape orientation fixes: applied in AIR DEX")
 
 
 if __name__ == "__main__":

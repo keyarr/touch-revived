@@ -93,7 +93,7 @@ class DevicePatchTest {
     }
 
     @Test
-    fun test177BundleSelectionAndLandscapeOutput() {
+    fun test177BundleSelectionAndRotationOutput() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repo = PatchRepository(context)
 
@@ -118,7 +118,13 @@ class DevicePatchTest {
             val descriptor = apk.getInputStream(apk.getEntry("assets/META-INF/AIR/application.xml")).use { input ->
                 input.readBytes().decodeToString()
             }
-            assertTrue("Output must keep the landscape aspect ratio", descriptor.contains("<aspectRatio>landscape</aspectRatio>"))
+            assertTrue("Output must keep the landscape aspect ratio so the AIR license stays valid", descriptor.contains("<aspectRatio>landscape</aspectRatio>"))
+            assertTrue("Output must keep auto orientation disabled so the AIR license stays valid", descriptor.contains("<autoOrients>false</autoOrients>"))
+            assertTrue("Output must keep fullscreen enabled", descriptor.contains("<fullScreen>true</fullScreen>"))
+            val swfHash = apk.getInputStream(apk.getEntry("assets/TTPixel.swf")).use { input ->
+                dev.airtouch64.engine.PatchEngine.sha256(input.readBytes())
+            }
+            assertEquals("fd852be255683529c076dfaa77c46d4fd090fef3777129bb792f7cc1b41d7664", swfHash)
             val license = apk.getInputStream(apk.getEntry("assets/META-INF/AIR/license.txt")).use { input ->
                 dev.airtouch64.engine.PatchEngine.sha256(input.readBytes())
             }

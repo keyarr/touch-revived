@@ -96,12 +96,12 @@ Recorded from the latest validation runs:
 
 1.7.7 (`app/src/main/assets/bundle-1.7.7.at64`):
 
-- Current size: 14,273,459 bytes (updated via `tools/patch_bundle_swf.py` to include the initial `Event.RESIZE` dispatch in `patches/swf.bdf`; previously 13,309,229 bytes after resource-v1/v2 and launcher icon migration).
+- Current size: 14,278,474 bytes (DEX-only rotation fix in `tools/patch_bundle_dex.py`, requesting `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` from both the PS Touch ANE bridge and AIR's `OrientationManager`; the AIR descriptor is untouched so the license still matches, and the previous 14,273,459 bytes were the SWF resize-dispatch update).
 - Uses outer AT64 `formatVersion = 3` and inner `manifest.json` `formatVersion = 2`, with `name = "Ps Touch 1.7.7 Landscape ARM64"`, `packageName = "air.org.psccrevived.pstouch177"`, and `version = "1.0.0"`.
 - `resourceOverrides` dropped from 17 to 1 (only `assets/resource/application/about.txt`).
 - `resourceTransforms` increased from 0 to 16: 12 entries using `resource-v1` (11 `application.zstrings` across locales including `ko`, `zh-CN`, and `zh-TW`, plus `gallery/ttgallerysettingspanelmodule.cabmod`) and 4 `.fs` shaders using `resource-v2` (`comic.fs`, `posterize.fs`, `replacecolor.fs`, `threshold.fs`).
 - `sourceCopies` increased from 10 to 17, adding the 7 launcher icons from the 1.7.7 source APK (`res/drawable-ldpi|mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi/icon.png` and `res/drawable-xhdpi/ouya_icon.png` mapped to `res/{cH,7j,_J,mS,ly,hW,Ba}.png`). None of those 7 PNGs remain in `shell/`, and the original PNGs are written to the final APK with `STORE` and 4-byte alignment.
-- `dexPatches` (1), `swf` (delta), and `nativeLibs` (1) are unchanged.
+- `dexPatches` (1, now including the sensor-landscape orientation fix; patched DEX `39b28b2e5a872e2b286fba3534a34c3d40b8ac9a440d48cc444b42c9bc0cf2f9`, delta 102,765 bytes), `swf` (delta), and `nativeLibs` (1).
 - End-to-end patching of 1.7.7 produces a valid signed APK with 443 non-signature entries; all 16 transformed resources match the previous overrides byte-for-byte, and all 7 launcher icons match the source APK.
 
 The current embedded bundles are `app/src/main/assets/bundle.at64` (1.3.7) and `app/src/main/assets/bundle-1.7.7.at64` (1.7.7).
@@ -110,7 +110,7 @@ The current embedded bundles are `app/src/main/assets/bundle.at64` (1.3.7) and `
 
 AIR's `AIRWindowSurfaceView.surfaceChanged()` treats every same-orientation height shrink as a soft keyboard resize. It queues `nativePerformWindowPanning(delta)`, sets `mSurfaceChangedForSoftKeyboard` and returns before updating `mHt` or sending the `ON_SIZE_CHANGED` event. When the navigation bar appears, the surface shrinks by the bar height, so the Stage keeps the taller size while the surface is shorter and drawing ends up offset from the touch point. Hiding the navigation bar made the offset disappear because the false keyboard branch never ran.
 
-The bundle's `classes.dex` patch applies seven AIR Android fixes (`tools/patch_bundle_dex.py`):
+The bundle's `classes.dex` patch applies eight AIR Android fixes (`tools/patch_bundle_dex.py`):
 
 1. `AIRWindowSurfaceView.surfaceChanged()`: gates the soft-keyboard panning branch on `WindowInsets.getInsets(WindowInsets.Type.ime()).bottom` (API 30+) and only takes the keyboard panning path when an IME is actually visible. Otherwise it falls through to the normal resize path, which updates `mHt`, dispatches the size-changed event and resets `mSkipHeightFromTop`. Below API 30 and when insets are unavailable, the previous behavior is kept.
 2. `AndroidActivityWrapper$4.onApplyWindowInsets()`: drops the `WindowInsets.Type.navigationBars()` inset and `Math.max(ime, navBar)` computation, keeping only `WindowInsets.Type.ime()` and gating `PanEventData` / `Entrypoints.registerPanningCallback` behind `if-lez` on `ime.bottom` so navigation bar insets alone do not trigger window panning.
@@ -119,6 +119,7 @@ The bundle's `classes.dex` patch applies seven AIR Android fixes (`tools/patch_b
 5. `AndroidActivityWrapper.onAttachedToWindow()`: inside the `SDK_INT > 28 && window != null && displayCutoutMode() != null` branch (coupled to `patch_cutout_mode_smali()`), after setting cutout attributes, applies `FLAG_FULLSCREEN` (`0x400`) and on API 30+ calls `setDecorFitsSystemWindows(false)` plus `WindowInsetsController.setSystemBarsBehavior(BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE)` and `hide(statusBars() | navigationBars())`.
 6. `AIRWindowSurfaceView.HideSystemUI()`: on API 30+, uses `WindowInsetsController` (`setSystemBarsBehavior(2)` + `hide(statusBars() | navigationBars())`) before falling back to the legacy `setSystemUiVisibility(0x1707)` path below API 30.
 7. `AIRWindowSurfaceView.clearFullScreen()`: replaced with an immediate `return-void` no-op (reversible workaround; both embedded apps declare `<fullScreen>true</fullScreen>`) so `AIRWindowSurfaceView$5.run()` cannot strip `FLAG_FULLSCREEN` or reset system UI visibility.
+8. `com.adobe.ttpixel.extension.utils.FnSetRequestedOrientation.call()` and `OrientationManager.setRequestedOrientationByReflection()`: request `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` so the 1.7.7 canvas follows device rotation between the two landscape directions. See "Device rotation (1.7.7)".
 
 The canonical `surfaceChanged` patch lives in the PS Touch Revived `experiments/ttpixel-arm64-test/patch-android-insets.py`.
 
@@ -138,7 +139,7 @@ Verified:
 
 - Static: `./gradlew :engine:test` passes with 59 tests, 0 failures and 14 pre-existing skips; `python3 -m unittest discover -s tools` passes with 45 tests and 5 skips. JDK 21 is required as the Gradle runtime on this host (Java 25 breaks the Kotlin compiler). The transform is idempotent on both bundles; output hashes are `7af9b0b1...` (bundle.at64 v3), `fd852be2...` (1.7.7 delta) and `f3aab8c6...` (no-resize variant).
 - Bytecode: the AVM2 disassembly shows the injected `getlocal` operands use indices from the multiname pool of the obfuscated SWF; sequence and stack are correct (`maxStack = 3`), inserted after `start(2)` and before `returnvoid`, with no semantic gap.
-- Instrumentation on an x86 AVD: `adb shell am instrument -w -r -e class dev.airtouch64.app.DevicePatchTest dev.airtouch64.test/androidx.test.runner.AndroidJUnitRunner` passed (2 tests). The runner belongs to `applicationId` `dev.airtouch64`, not `dev.airtouch64.app`. `testFullPatchPipelineOnDevice` confirmed hash `7af9b0b1...` on the device; `test177BundleSelectionAndLandscapeOutput` passed with 443 entries and a landscape `aspectRatio`. `patch_ms=9786`, `peak_pss_kb=223836`.
+- Instrumentation on an x86 AVD: `adb shell am instrument -w -r -e class dev.airtouch64.app.DevicePatchTest dev.airtouch64.test/androidx.test.runner.AndroidJUnitRunner` passed (2 tests). The runner belongs to `applicationId` `dev.airtouch64`, not `dev.airtouch64.app`. `testFullPatchPipelineOnDevice` confirmed hash `7af9b0b1...` on the device; `test177BundleSelectionAndRotationOutput` passed with 443 entries and a landscape `aspectRatio` (the descriptor stays `landscape`/`autoOrients=false`; rotation is handled in the DEX). `patch_ms=9786`, `peak_pss_kb=223836`.
 - Regression: a new unconditional test, `injectsResizeDispatchIntoMinimalSyntheticIinit` in `engine/src/test/kotlin/dev/airtouch64/engine/AbcFileTest.kt:434-563`, checks the injected byte sequence without fixtures or environment setup. The end-to-end `applySwfOperation` path for `local-transform-v2` with hash checking remains fixture-gated.
 
 Verified on x86 (A/B): on the x86_64 API 35 AVD with NDK translation (`libndk_translation.so`), the host patch with the corrected license (`host-177.apk`) opened with a live PID and no `invalid license` or `Security warning` in logcat. Screenshots `/tmp/opencode/lic-resize-final.png` (UI ~2x: toolbar ~92 px, labels ~60 px) versus the control `/tmp/opencode/x86-noresize.png` (~1x: labels ~16 px) confirm the 2x scaling. This is NDK translation on x86, not an ARM64 device.
@@ -146,6 +147,27 @@ Verified on x86 (A/B): on the x86_64 API 35 AVD with NDK translation (`libndk_tr
 Verified on physical ARM64 hardware: the user installed `/tmp/opencode/lictest/host-177.apk` on a Galaxy S24 Ultra (`SM-S928B`, serial `RXCY904E9PM`, native `arm64-v8a`, Android 16 / API 36, no NDK translation) with `adb -s RXCY904E9PM install -r /tmp/opencode/lictest/host-177.apk` (Success; no prior PS Touch package was present, nothing was uninstalled), then launched it with `adb -s RXCY904E9PM shell monkey -p air.org.psccrevived.pstouch177 -c android.intent.category.LAUNCHER 1`. The APK uses package `air.org.psccrevived.pstouch177` (SHA `2a079421...`, SWF `fd852be2...`, license `aecc7b3a...`). The user confirmed "Resolveu": the UI renders at ~2x and no `invalid license` warning appears on the device. The host QEMU2 emulator (37.2.13, x86_64) still refuses the arm64 image with "Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host"; the x86 A/B above runs through NDK translation only.
 
 Pending: gesture navigation, landscape at runtime and the IME/keyboard path were not explicitly tested by the user and remain pending.
+
+## Device rotation (1.7.7)
+
+PS Touch 1.7.7 is a landscape app: its manifest metadata sets `aspectRatio=landscape` and `autoOrients=false`, and the SWF locks Android to one fixed orientation at startup. Two paths do the locking:
+
+1. `com.adobe.ttpixel.extension.utils.FnSetRequestedOrientation.call()` is the ANE bridge behind `TTNEUtils.requestedOrientation`. `TTOrientationLock.updateOrientationLock()` calls it with `Activity.setRequestedOrientation()` using the stage's current orientation.
+2. `com.adobe.air.OrientationManager.setRequestedOrientationByReflection()` is AIR's own path, used when the extension is unavailable, which applies the descriptor's `landscape` aspect ratio.
+
+Either path pins the activity to a single landscape position, so rotating the device does nothing.
+
+`tools/patch_bundle_dex.py` rewrites both paths to request `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` (6). This keeps the fixed landscape layout intact and lets Android rotate the canvas between landscape-left and landscape-right. Portrait is intentionally not enabled because the 1.7.7 UI is landscape-only.
+
+Do not fix this in `assets/META-INF/AIR/application.xml`: changing `<autoOrients>` or `<aspectRatio>` invalidates the AIR license, and the runtime answers with `Security warning - invalid license` / `Your application package may have been modified` before exiting with SIG:9. Keeping the change in the DEX leaves the SWF (`fd852be2...`) and its license (`aecc7b3a...`) untouched, so no license regeneration is needed.
+
+Verified on the x86_64 API 35 AVD (NDK translation), installing the output under package `com.adobe.pstouch` (see the descriptor-rename limitation below; the `air.org.psccrevived.pstouch177` package exits on this AVD with or without this change):
+
+- `dumpsys activity activities` reports `requestedOrientation=SCREEN_ORIENTATION_SENSOR_LANDSCAPE`; the unpatched control reports `SCREEN_ORIENTATION_LANDSCAPE`.
+- With `adb emu sensor set acceleration 9.81:0:0` the display is orientation 1 and with `-9.81:0:0` it flips to orientation 3, while the app stays alive. The unpatched control stays at orientation 1 for both inputs.
+- Logcat had no `invalid license` or modified-package warning in the patched run.
+
+A byte-level diff of the patched DEX against the previous build touches only `OrientationManager.smali` and `FnSetRequestedOrientation.smali`. Physical-phone confirmation of the rotation is still pending.
 
 ## Side-by-side package names
 
@@ -178,3 +200,4 @@ Instrumentation on x86: `adb shell am instrument -w -r -e class dev.airtouch64.a
 - Watercolor produces odd results.
 - Setting Comic or Posterizer to values near 1 can break the photo.
 - Canvas touch with system navigation is confirmed only for the A54 cold-launch case; gesture navigation, landscape, the IME path, and validation of the new edge-to-edge / `HideSystemUI` / `clearFullScreen` fixes remain pending. The S24 Ultra was validated for ~2x UI and absence of `invalid license`; the A54 for the cold-launch touch case.
+- 1.7.7 rotation follows the device between the two landscape directions (`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`) and was verified on the x86_64 AVD with simulated sensor input; a physical-device check is pending. Portrait is not supported because the UI is landscape-only.

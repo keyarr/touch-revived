@@ -11,6 +11,8 @@ from patch_bundle_dex import (
     patch_edge_to_edge_smali,
     patch_fullscreen_smali,
     patch_hide_system_ui_smali,
+    patch_orientation_manager_smali,
+    patch_requested_orientation_smali,
     patch_surface_changed_smali,
     patch_window_insets_panning_smali,
 )
@@ -337,9 +339,118 @@ CLEAR_FULLSCREEN_SNIPPET = """\
     return-void
 .end method
 """
+ORIENTATION_BRIDGE_SNIPPET = """\
+.class public Lcom/adobe/ttpixel/extension/utils/FnSetRequestedOrientation;
+.super Ljava/lang/Object;
+
+.implements Lcom/adobe/fre/FREFunction;
+
+
+.method public constructor <init>()V
+    .registers 1
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+.method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;
+    .registers 4
+
+    :try_start_0
+    invoke-virtual {p1}, Lcom/adobe/fre/FREContext;->getActivity()Landroid/app/Activity;
+
+    move-result-object p1
+
+    const/4 v0, 0x0
+
+    aget-object p2, p2, v0
+
+    invoke-virtual {p2}, Lcom/adobe/fre/FREObject;->getAsInt()I
+
+    move-result p2
+
+    invoke-virtual {p1, p2}, Landroid/app/Activity;->setRequestedOrientation(I)V
+    :try_end_e
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_e} :catch_f
+
+    goto :goto_13
+
+    :catch_f
+    move-exception p1
+
+    invoke-virtual {p1}, Ljava/lang/Exception;->printStackTrace()V
+
+    :goto_13
+    const/4 p1, 0x0
+
+    return-object p1
+.end method
+"""
+
+
+ORIENTATION_MANAGER_SNIPPET = """\
+.class public Lcom/adobe/air/OrientationManager;
+.super Ljava/lang/Object;
+
+.method public setRequestedOrientationByReflection(Landroid/app/Activity;I)V
+    .registers 9
+
+    .line 854
+    iget-object v0, p0, Lcom/adobe/air/OrientationManager;->methodSetRequestedOrientation:Ljava/lang/reflect/Method;
+
+    const-string v0, "android.app.Activity"
+
+    return-void
+.end method
+
+.method public other()V
+    .registers 1
+
+    return-void
+.end method
+"""
 
 
 class PatchBundleDexTest(unittest.TestCase):
+    def test_patch_orientation_manager_smali_forces_sensor_landscape(self) -> None:
+        patched = patch_orientation_manager_smali(ORIENTATION_MANAGER_SNIPPET)
+        method = patched.split(".method public other", 1)[0]
+        self.assertIn(".registers 9", method)
+        self.assertIn("const/4 p2, 0x6", method)
+        self.assertNotIn("const/4 p2, 0x6", patched.split(".method public other", 1)[1])
+        self.assertEqual(patched, patch_orientation_manager_smali(patched))
+
+    def test_patch_orientation_manager_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_orientation_manager_smali(".class public Lcom/adobe/air/OrientationManager;\n")
+        with self.assertRaises(SystemExit):
+            patch_orientation_manager_smali(
+                ".method public setRequestedOrientationByReflection(Landroid/app/Activity;I)V\n"
+                "    .registers 2\n"
+                "    return-void\n"
+                ".end method\n"
+            )
+
+    def test_patch_requested_orientation_smali_forces_sensor_landscape(self) -> None:
+        patched = patch_requested_orientation_smali(ORIENTATION_BRIDGE_SNIPPET)
+        self.assertIn("const/4 p2, 0x6", patched)
+        self.assertNotIn("FREObject;->getAsInt()I", patched)
+        self.assertIn("Landroid/app/Activity;->setRequestedOrientation(I)V", patched)
+        self.assertEqual(patched, patch_requested_orientation_smali(patched))
+
+    def test_patch_requested_orientation_smali_rejects_unexpected(self) -> None:
+        with self.assertRaises(SystemExit):
+            patch_requested_orientation_smali(".class Lcom/adobe/ttpixel/extension/utils/FnSetRequestedOrientation;\n")
+        with self.assertRaises(SystemExit):
+            patch_requested_orientation_smali(
+                ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+                "    .registers 2\n"
+                "    const/4 p2, 0x0\n"
+                "    return-object p2\n"
+                ".end method\n"
+            )
     def test_patch_window_insets_panning_smali_gates_on_ime_only(self) -> None:
         patched = patch_window_insets_panning_smali(WINDOW_INSETS_SNIPPET)
         self.assertIn(".registers 6", patched)
