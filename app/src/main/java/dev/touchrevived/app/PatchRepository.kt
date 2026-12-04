@@ -28,15 +28,15 @@ class PatchRepository(private val context: Context) {
     private val cutoutVariants = mapOf(
         "bundle-1.3.7.at64" to CutoutVariantSpec(
             "dex-cutout-never-137.bsdiff",
-            "f0763a54535979deff9fed8adf29931847aaf62dca25842da2657ac3c0d48d8d",
+            "8c184827724bd0c75bd1b110ff7fa664fffe0385772893c7f00edb08d4cb43a0",
             "e6f570a9d885e00ea228e959cfae3b073e7fd317c82ed8dcc839e846d31878ad",
-            "be838ea3cb7c2a507ee3a6e318f7704807ecdf7a166e43b13e1bed207fa79837",
+            "e29a3824b6336bd1290799827fedabf2b261d20959af2e0b9df10d6293a5a40a",
         ),
         "bundle-1.7.7.at64" to CutoutVariantSpec(
             "dex-cutout-never-177.bsdiff",
-            "5ba729497cf1830a31bdf8bb0b6f346dbc3d5c7a57c3e5377c7560a6276fca0a",
+            "cb430faaeed01a54d8aaed885e77f7ff68f9a80bed056bdf8ab8da0f1aa0ef1f",
             "4840abd587ef6e0a7973e4af904535831f096b9cea951e3834b2920d741e55a4",
-            "29c5b89241dfae2dfe369430f4853ff5d0764691fb781a65676b3fb3aeec1437",
+            "63747f77ef37126ef08cc13f6bcc3f0008317b7cbbd86684e7aad3cc10bf5b4a",
         ),
     )
 

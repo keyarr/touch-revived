@@ -55,6 +55,10 @@ ACTIVITY_WRAPPER = "com/adobe/air/AndroidActivityWrapper.smali"
 ACTIVITY_WRAPPER_INSETS = "com/adobe/air/AndroidActivityWrapper$4.smali"
 ORIENTATION_BRIDGE = "com/adobe/ttpixel/extension/utils/FnSetRequestedOrientation.smali"
 ORIENTATION_MANAGER = "com/adobe/air/OrientationManager.smali"
+MAIL_COPY_FILE = "com/adobe/ttpixel/extension/mail/FnCopyFile.smali"
+MAIL_SAVE_FILE = "com/adobe/ttpixel/extension/mail/FnSaveFile.smali"
+MAIL_SEND_MAIL = "com/adobe/ttpixel/extension/mail/FnSendMail.smali"
+RESOLVE_CONTENT_URI = "com/adobe/ttpixel/extension/utils/FnResolveImageContentURI.smali"
 SURFACE_CHANGED_MARKER = "->getRootWindowInsets()"
 SCREEN_ORIENTATION_SENSOR_LANDSCAPE = 0x6
 API_LEVEL = "34"
@@ -571,6 +575,948 @@ def patch_orientation_manager_smali(smali_text: str) -> str:
     return smali_text[:method.start()] + patched + smali_text[method.end():]
 
 
+def _patch_mail_temp_dir_smali(smali_text: str, class_name: str) -> str:
+    """Use Activity.getCacheDir() instead of getExternalFilesDir(null) for mail temp files."""
+    method = re.search(
+        r"(?ms)^\.method public call\(Lcom/adobe/fre/FREContext;\[Lcom/adobe/fre/FREObject;\)"
+        r"Lcom/adobe/fre/FREObject;\n"
+        r"(?P<body>.*?)"
+        r"^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit(f"{class_name}.call() not found")
+
+    body = method.group("body")
+    old_call = "    invoke-virtual {p1, v1}, Landroid/app/Activity;->getExternalFilesDir(Ljava/lang/String;)Ljava/io/File;\n"
+    new_call = "    invoke-virtual {p1}, Landroid/app/Activity;->getCacheDir()Ljava/io/File;\n"
+    if new_call in body and old_call not in body:
+        return smali_text
+    if old_call not in body:
+        raise SystemExit(f"{class_name}.call() has an unexpected storage directory lookup")
+
+    patched_body = body.replace(old_call, new_call, 1)
+    patched = (
+        ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+        + patched_body
+        + ".end method"
+    )
+    return smali_text[:method.start()] + patched + smali_text[method.end():]
+
+
+def patch_mail_copy_file_smali(smali_text: str) -> str:
+    """Write copied share temp files into cacheDir so CameraUIProvider can serve them."""
+    return _patch_mail_temp_dir_smali(smali_text, "FnCopyFile")
+
+
+def patch_mail_save_file_smali(smali_text: str) -> str:
+    """Write saved share temp files into cacheDir so CameraUIProvider can serve them."""
+    return _patch_mail_temp_dir_smali(smali_text, "FnSaveFile")
+
+
+def patch_mail_send_mail_smali(smali_text: str) -> str:
+    """Share files via CameraUIProvider content:// URIs with ClipData and read grant flags."""
+    method = re.search(
+        r"(?ms)^\.method public call\(Lcom/adobe/fre/FREContext;\[Lcom/adobe/fre/FREObject;\)"
+        r"Lcom/adobe/fre/FREObject;\n"
+        r"(?P<body>.*?)"
+        r"^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("FnSendMail.call() not found")
+
+    body = method.group("body")
+    if (
+        "Lcom/adobe/air/CameraUIProvider;->getUriForFile(" in body
+        and "Landroid/content/Intent;->setClipData(" in body
+    ):
+        return smali_text
+
+    if (
+        "Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;" not in body
+        or "Landroid/content/Intent;->createChooser(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;" not in body
+    ):
+        raise SystemExit("FnSendMail.call() has an unexpected implementation")
+
+    patched = """.method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;
+    .registers 16
+
+    check-cast p1, Lcom/adobe/ttpixel/extension/TTPixelExtensionContextEmail;
+
+    const/4 v0, 0x0
+
+    const/4 v1, 0x0
+
+    :try_start_4
+    aget-object v2, p2, v1
+
+    invoke-virtual {v2}, Lcom/adobe/fre/FREObject;->getAsString()Ljava/lang/String;
+
+    move-result-object v2
+
+    const/4 v3, 0x1
+
+    aget-object v4, p2, v3
+
+    invoke-virtual {v4}, Lcom/adobe/fre/FREObject;->getAsString()Ljava/lang/String;
+
+    move-result-object v4
+
+    const/4 v5, 0x2
+
+    aget-object v5, p2, v5
+
+    invoke-virtual {v5}, Lcom/adobe/fre/FREObject;->getAsString()Ljava/lang/String;
+
+    move-result-object v5
+
+    const/4 v6, 0x3
+
+    aget-object p2, p2, v6
+
+    check-cast p2, Lcom/adobe/fre/FREArray;
+
+    invoke-virtual {p2}, Lcom/adobe/fre/FREArray;->getLength()J
+
+    move-result-wide v10
+
+    const-wide/16 v8, 0x0
+
+    cmp-long v6, v10, v8
+
+    if-lez v6, :cond_done_false
+
+    invoke-virtual {p1}, Lcom/adobe/ttpixel/extension/TTPixelExtensionContextEmail;->getActivity()Landroid/app/Activity;
+
+    move-result-object v6
+
+    new-instance v7, Ljava/lang/StringBuilder;
+
+    invoke-direct {v7}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {v6}, Landroid/app/Activity;->getPackageName()Ljava/lang/String;
+
+    move-result-object v8
+
+    invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string v8, ".provider"
+
+    invoke-virtual {v7, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v7
+
+    new-instance v8, Ljava/util/ArrayList;
+
+    invoke-direct {v8}, Ljava/util/ArrayList;-><init>()V
+
+    new-instance v9, Ljava/util/ArrayList;
+
+    invoke-direct {v9}, Ljava/util/ArrayList;-><init>()V
+
+    long-to-int p0, v10
+
+    move v10, v1
+
+    :goto_loop
+    if-ge v10, p0, :cond_loop_end
+
+    int-to-long v11, v10
+
+    invoke-virtual {p2, v11, v12}, Lcom/adobe/fre/FREArray;->getObjectAt(J)Lcom/adobe/fre/FREObject;
+
+    move-result-object v11
+
+    invoke-virtual {v11}, Lcom/adobe/fre/FREObject;->getAsString()Ljava/lang/String;
+
+    move-result-object v11
+
+    new-instance v12, Ljava/io/File;
+
+    invoke-direct {v12, v11}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {v12}, Ljava/io/File;->exists()Z
+
+    move-result v11
+
+    if-eqz v11, :cond_loop_next
+
+    invoke-static {v6, v7, v12}, Lcom/adobe/air/CameraUIProvider;->getUriForFile(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;
+
+    move-result-object v11
+
+    invoke-virtual {v8, v11}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    invoke-static {v12}, Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;
+
+    move-result-object v11
+
+    invoke-virtual {v9, v11}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    :cond_loop_next
+    add-int/lit8 v10, v10, 0x1
+
+    goto :goto_loop
+
+    :cond_loop_end
+    invoke-virtual {v8}, Ljava/util/ArrayList;->size()I
+
+    move-result p2
+
+    if-lez p2, :cond_done_false
+
+    if-ne p2, v3, :cond_multi_flag
+
+    move p2, v3
+
+    goto :goto_intent
+
+    :cond_multi_flag
+    move p2, v1
+
+    :goto_intent
+    new-instance v7, Landroid/content/Intent;
+
+    if-eqz p2, :cond_send_multi
+
+    const-string v10, "android.intent.action.SEND"
+
+    goto :goto_init_intent
+
+    :cond_send_multi
+    const-string v10, "android.intent.action.SEND_MULTIPLE"
+
+    :goto_init_intent
+    invoke-direct {v7, v10}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {v7, v5}, Landroid/content/Intent;->setType(Ljava/lang/String;)Landroid/content/Intent;
+
+    const-string v5, "android.intent.extra.TEXT"
+
+    invoke-virtual {v7, v5, v4}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    const-string v4, "android.intent.extra.SUBJECT"
+
+    invoke-virtual {v7, v4, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    const-string v2, "android.intent.extra.STREAM"
+
+    if-eqz p2, :cond_put_multi
+
+    invoke-virtual {v8, v1}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    move-result-object p2
+
+    check-cast p2, Landroid/os/Parcelable;
+
+    invoke-virtual {v7, v2, p2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;
+
+    goto :goto_clip
+
+    :cond_put_multi
+    invoke-virtual {v7, v2, v8}, Landroid/content/Intent;->putParcelableArrayListExtra(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;
+
+    :goto_clip
+    invoke-virtual {v6}, Landroid/app/Activity;->getContentResolver()Landroid/content/ContentResolver;
+
+    move-result-object v2
+
+    const-string v4, ""
+
+    invoke-virtual {v8, v1}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    move-result-object v5
+
+    check-cast v5, Landroid/net/Uri;
+
+    invoke-static {v2, v4, v5}, Landroid/content/ClipData;->newUri(Landroid/content/ContentResolver;Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;
+
+    move-result-object v2
+
+    invoke-virtual {v8}, Ljava/util/ArrayList;->size()I
+
+    move-result v4
+
+    move v5, v3
+
+    :goto_clip_loop
+    if-ge v5, v4, :cond_clip_done
+
+    invoke-virtual {v8, v5}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    move-result-object v10
+
+    check-cast v10, Landroid/net/Uri;
+
+    new-instance v11, Landroid/content/ClipData$Item;
+
+    invoke-direct {v11, v10}, Landroid/content/ClipData$Item;-><init>(Landroid/net/Uri;)V
+
+    invoke-virtual {v2, v11}, Landroid/content/ClipData;->addItem(Landroid/content/ClipData$Item;)V
+
+    add-int/lit8 v5, v5, 0x1
+
+    goto :goto_clip_loop
+
+    :cond_clip_done
+    invoke-virtual {v7, v2}, Landroid/content/Intent;->setClipData(Landroid/content/ClipData;)V
+
+    invoke-virtual {v7, v3}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+
+    iget-object p2, p1, Lcom/adobe/ttpixel/extension/TTPixelExtensionContextEmail;->files:Ljava/util/List;
+
+    invoke-interface {p2, v9}, Ljava/util/List;->addAll(Ljava/util/Collection;)Z
+
+    invoke-static {v7, v0}, Landroid/content/Intent;->createChooser(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;
+
+    move-result-object p2
+
+    invoke-virtual {p2, v3}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+
+    invoke-virtual {v6, p2}, Landroid/app/Activity;->startActivity(Landroid/content/Intent;)V
+
+    invoke-static {v3}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+
+    move-result-object p1
+    :try_end_done
+    .catch Ljava/lang/Exception; {:try_start_4 .. :try_end_done} :catch_ex
+
+    goto :goto_wrap_ret
+
+    :catch_ex
+    move-exception p1
+
+    invoke-virtual {p1}, Ljava/lang/Exception;->printStackTrace()V
+
+    :cond_done_false
+    invoke-static {v1}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+
+    move-result-object p1
+
+    :goto_wrap_ret
+    :try_start_ret
+    invoke-virtual {p1}, Ljava/lang/Boolean;->booleanValue()Z
+
+    move-result p1
+
+    invoke-static {p1}, Lcom/adobe/fre/FREObject;->newObject(Z)Lcom/adobe/fre/FREObject;
+
+    move-result-object v0
+    :try_end_ret
+    .catch Lcom/adobe/fre/FREWrongThreadException; {:try_start_ret .. :try_end_ret} :catch_thread
+
+    goto :goto_out
+
+    :catch_thread
+    move-exception p1
+
+    invoke-virtual {p1}, Lcom/adobe/fre/FREWrongThreadException;->printStackTrace()V
+
+    :goto_out
+    return-object v0
+.end method"""
+    return smali_text[:method.start()] + patched + smali_text[method.end():]
+
+
+def patch_resolve_image_content_uri_smali(smali_text: str) -> str:
+    """Resolve content:// URIs to cache files with .psdx extension preservation and file:// helper."""
+    if "Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;" not in smali_text:
+        raise SystemExit("FnResolveImageContentURI class header not found")
+    if '"ttpixel-import-"' not in smali_text:
+        raise SystemExit("FnResolveImageContentURI.smali has an unexpected implementation")
+    if (
+        "resolveContentUriToFileUri(" in smali_text
+        and "resolveContentUriToPath(" in smali_text
+        and "resolveExtension(" in smali_text
+        and "isPsdxFile(" in smali_text
+        and "new-instance v4, Ljava/io/FileOutputStream;" in smali_text
+    ):
+        return smali_text
+
+    ctor_end = re.search(
+        r"(?ms)^.*?\.method public constructor <init>\(\)V.*?^\.end method",
+        smali_text,
+    )
+    if not ctor_end:
+        raise SystemExit("FnResolveImageContentURI.<init>() not found")
+
+    header_and_ctor = smali_text[:ctor_end.end()]
+    methods = """
+
+
+.method private static isPsdxFile(Ljava/io/File;)Z
+    .registers 6
+
+    const/4 v0, 0x0
+
+    const/4 v1, 0x0
+
+    :try_start_2
+    new-instance v2, Ljava/io/FileInputStream;
+
+    invoke-direct {v2, p0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
+    :try_end_7
+    .catch Ljava/lang/Exception; {:try_start_2 .. :try_end_7} :catch_ex
+    .catchall {:try_start_2 .. :try_end_7} :catchall_fin
+
+    const/4 p0, 0x4
+
+    :try_start_8
+    new-array v1, p0, [B
+
+    invoke-virtual {v2, v1}, Ljava/io/FileInputStream;->read([B)I
+
+    move-result v3
+
+    if-ne v3, p0, :cond_close
+
+    aget-byte p0, v1, v0
+
+    const/16 v3, 0x52
+
+    if-ne p0, v3, :cond_close
+
+    const/4 p0, 0x1
+
+    aget-byte v3, v1, p0
+
+    const/16 v4, 0x45
+
+    if-ne v3, v4, :cond_close
+
+    const/4 v3, 0x2
+
+    aget-byte v3, v1, v3
+
+    const/16 v4, 0x4d
+
+    if-ne v3, v4, :cond_close
+
+    const/4 v3, 0x3
+
+    aget-byte v1, v1, v3
+    :try_end_27
+    .catch Ljava/lang/Exception; {:try_start_8 .. :try_end_27} :catch_ex_open
+    .catchall {:try_start_8 .. :try_end_27} :catchall_fin_open
+
+    const/16 v3, 0x58
+
+    if-ne v1, v3, :cond_close
+
+    move v0, p0
+
+    :cond_close
+    :try_start_close
+    invoke-virtual {v2}, Ljava/io/FileInputStream;->close()V
+    :try_end_close
+    .catch Ljava/lang/Exception; {:try_start_close .. :try_end_close} :catch_close
+
+    :catch_close
+    return v0
+
+    :catchall_fin_open
+    move-exception p0
+
+    move-object v1, v2
+
+    goto :goto_fin
+
+    :catch_ex_open
+    move-object v1, v2
+
+    goto :goto_ex
+
+    :catchall_fin
+    move-exception p0
+
+    :goto_fin
+    if-eqz v1, :cond_throw
+
+    :try_start_fin
+    invoke-virtual {v1}, Ljava/io/FileInputStream;->close()V
+    :try_end_fin
+    .catch Ljava/lang/Exception; {:try_start_fin .. :try_end_fin} :catch_fin_close
+
+    :catch_fin_close
+    :cond_throw
+    throw p0
+
+    :catch_ex
+    :goto_ex
+    if-eqz v1, :cond_ret_false
+
+    :try_start_ex
+    invoke-virtual {v1}, Ljava/io/FileInputStream;->close()V
+    :try_end_ex
+    .catch Ljava/lang/Exception; {:try_start_ex .. :try_end_ex} :catch_ret_false
+
+    :catch_ret_false
+    :cond_ret_false
+    return v0
+.end method
+
+.method public static resolveContentUriToFileUri(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;
+    .registers 4
+
+    if-eqz p0, :cond_ret_orig
+
+    if-eqz p1, :cond_ret_orig
+
+    const-string v0, "content://"
+
+    invoke-virtual {p1, v0}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_ret_orig
+
+    invoke-static {p0, p1}, Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->resolveContentUriToPath(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    if-nez v0, :cond_make_uri
+
+    :cond_ret_orig
+    return-object p1
+
+    :cond_make_uri
+    new-instance v1, Ljava/io/File;
+
+    invoke-direct {v1, v0}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    invoke-static {v1}, Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Landroid/net/Uri;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static resolveContentUriToPath(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;
+    .registers 10
+
+    const/4 v0, 0x0
+
+    if-eqz p0, :cond_ret_null
+
+    if-nez p1, :cond_init
+
+    goto/16 :cond_ret_null
+
+    :cond_init
+    const/4 v1, 0x0
+
+    const/4 v2, 0x0
+
+    const/4 v3, 0x0
+
+    :try_start_0
+    invoke-static {p1}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+
+    move-result-object v4
+
+    invoke-virtual {p0}, Landroid/app/Activity;->getContentResolver()Landroid/content/ContentResolver;
+
+    move-result-object v5
+
+    invoke-virtual {v5, v4}, Landroid/content/ContentResolver;->getType(Landroid/net/Uri;)Ljava/lang/String;
+
+    move-result-object v6
+
+    invoke-static {v5, v4, v6}, Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->resolveExtension(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v6
+
+    const-string v7, "ttpixel-import-"
+
+    invoke-virtual {p0}, Landroid/app/Activity;->getCacheDir()Ljava/io/File;
+
+    move-result-object p0
+
+    invoke-static {v7, v6, p0}, Ljava/io/File;->createTempFile(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;
+
+    move-result-object v1
+
+    invoke-virtual {v5, v4}, Landroid/content/ContentResolver;->openInputStream(Landroid/net/Uri;)Ljava/io/InputStream;
+
+    move-result-object v2
+
+    if-nez v2, :cond_open_out
+
+    invoke-virtual {v1}, Ljava/io/File;->delete()Z
+
+    return-object v0
+
+    :cond_open_out
+    new-instance v4, Ljava/io/FileOutputStream;
+
+    invoke-direct {v4, v1}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+
+    move-object v3, v4
+
+    const/high16 v4, 0x10000
+
+    new-array v4, v4, [B
+
+    :goto_copy
+    invoke-virtual {v2, v4}, Ljava/io/InputStream;->read([B)I
+
+    move-result v5
+
+    const/4 v6, -0x1
+
+    if-eq v5, v6, :cond_copy_done
+
+    const/4 v6, 0x0
+
+    invoke-virtual {v3, v4, v6, v5}, Ljava/io/FileOutputStream;->write([BII)V
+
+    goto :goto_copy
+
+    :cond_copy_done
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    const/4 v3, 0x0
+
+    invoke-virtual {v2}, Ljava/io/InputStream;->close()V
+
+    const/4 v2, 0x0
+
+    invoke-virtual {v1}, Ljava/io/File;->getName()Ljava/lang/String;
+
+    move-result-object v4
+
+    const-string v5, ".psdx"
+
+    invoke-virtual {v4, v5}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+
+    move-result v4
+
+    if-nez v4, :cond_psdx_done
+
+    invoke-static {v1}, Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->isPsdxFile(Ljava/io/File;)Z
+
+    move-result v4
+
+    if-eqz v4, :cond_psdx_done
+
+    new-instance v4, Ljava/io/File;
+
+    invoke-virtual {v1}, Ljava/io/File;->getParentFile()Ljava/io/File;
+
+    move-result-object v6
+
+    new-instance v7, Ljava/lang/StringBuilder;
+
+    invoke-direct {v7}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-virtual {v1}, Ljava/io/File;->getName()Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-virtual {v7, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v7, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v5
+
+    invoke-direct {v4, v6, v5}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v1, v4}, Ljava/io/File;->renameTo(Ljava/io/File;)Z
+
+    move-result v5
+
+    if-eqz v5, :cond_psdx_done
+
+    move-object v1, v4
+
+    :cond_psdx_done
+    invoke-virtual {v1}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+
+    move-result-object v4
+    :try_end_0
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_ex
+
+    return-object v4
+
+    :catch_ex
+    if-eqz v3, :cond_close_in
+
+    :try_start_c1
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+    :try_end_c1
+    .catch Ljava/lang/Exception; {:try_start_c1 .. :try_end_c1} :cond_close_in
+
+    :cond_close_in
+    if-eqz v2, :cond_del_tmp
+
+    :try_start_c2
+    invoke-virtual {v2}, Ljava/io/InputStream;->close()V
+    :try_end_c2
+    .catch Ljava/lang/Exception; {:try_start_c2 .. :try_end_c2} :cond_del_tmp
+
+    :cond_del_tmp
+    if-eqz v1, :cond_ret_null
+
+    :try_start_del
+    invoke-virtual {v1}, Ljava/io/File;->delete()Z
+    :try_end_del
+    .catch Ljava/lang/Exception; {:try_start_del .. :try_end_del} :catch_ret_null
+
+    :catch_ret_null
+    :cond_ret_null
+    return-object v0
+.end method
+
+.method private static resolveExtension(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;)Ljava/lang/String;
+    .registers 12
+
+    const-string v0, ".psdx"
+
+    if-eqz p2, :cond_b
+
+    const-string v1, "application/vnd.adobe.pstouch"
+
+    invoke-virtual {v1, p2}, Ljava/lang/String;->equalsIgnoreCase(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_b
+
+    return-object v0
+
+    :cond_b
+    const/4 v1, 0x0
+
+    const/4 v2, 0x0
+
+    :try_start_d
+    move-object v3, p0
+
+    move-object v4, p1
+
+    const-string v5, "_display_name"
+
+    filled-new-array {v5}, [Ljava/lang/String;
+
+    move-result-object v5
+
+    move-object v6, v2
+
+    move-object v7, v2
+
+    move-object v8, v2
+
+    invoke-virtual/range {v3 .. v8}, Landroid/content/ContentResolver;->query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;
+
+    move-result-object v2
+
+    if-eqz v2, :cond_39
+
+    invoke-interface {v2}, Landroid/database/Cursor;->moveToFirst()Z
+
+    move-result p0
+
+    if-eqz p0, :cond_39
+
+    invoke-interface {v2, v1}, Landroid/database/Cursor;->getString(I)Ljava/lang/String;
+
+    move-result-object p0
+
+    if-eqz p0, :cond_39
+
+    sget-object p1, Ljava/util/Locale;->US:Ljava/util/Locale;
+
+    invoke-virtual {p0, p1}, Ljava/lang/String;->toLowerCase(Ljava/util/Locale;)Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-virtual {p0, v0}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+
+    move-result p0
+    :try_end_2f
+    .catch Ljava/lang/Exception; {:try_start_d .. :try_end_2f} :catch_41
+    .catchall {:try_start_d .. :try_end_2f} :catchall_3a
+
+    if-eqz p0, :cond_39
+
+    :try_start_31
+    invoke-interface {v2}, Landroid/database/Cursor;->close()V
+    :try_end_34
+    .catch Ljava/lang/Exception; {:try_start_31 .. :try_end_34} :catch_35
+
+    :catch_35
+    return-object v0
+
+    :cond_39
+    if-eqz v2, :cond_44
+
+    :goto_3b
+    :try_start_3b
+    invoke-interface {v2}, Landroid/database/Cursor;->close()V
+    :try_end_3e
+    .catch Ljava/lang/Exception; {:try_start_3b .. :try_end_3e} :catch_44
+
+    goto :goto_44
+
+    :catchall_3a
+    move-exception p0
+
+    if-eqz v2, :cond_40
+
+    :try_start_3d
+    invoke-interface {v2}, Landroid/database/Cursor;->close()V
+    :try_end_40
+    .catch Ljava/lang/Exception; {:try_start_3d .. :try_end_40} :catch_40
+
+    :catch_40
+    :cond_40
+    throw p0
+
+    :catch_41
+    if-eqz v2, :cond_44
+
+    goto :goto_3b
+
+    :catch_44
+    :cond_44
+    :goto_44
+    invoke-static {}, Landroid/webkit/MimeTypeMap;->getSingleton()Landroid/webkit/MimeTypeMap;
+
+    move-result-object p0
+
+    invoke-virtual {p0, p2}, Landroid/webkit/MimeTypeMap;->getExtensionFromMimeType(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p0
+
+    if-eqz p0, :cond_62
+
+    invoke-virtual {p0}, Ljava/lang/String;->isEmpty()Z
+
+    move-result p1
+
+    if-nez p1, :cond_62
+
+    new-instance p1, Ljava/lang/StringBuilder;
+
+    const-string p2, "."
+
+    invoke-direct {p1, p2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {p1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object p0
+
+    return-object p0
+
+    :cond_62
+    const-string p0, ".img"
+
+    return-object p0
+.end method
+
+
+# virtual methods
+.method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;
+    .registers 6
+
+    const/4 v0, 0x0
+
+    if-eqz p2, :cond_ret_null
+
+    :try_start_0
+    array-length v1, p2
+
+    if-eqz v1, :cond_ret_null
+
+    invoke-virtual {p1}, Lcom/adobe/fre/FREContext;->getActivity()Landroid/app/Activity;
+
+    move-result-object v1
+
+    if-nez v1, :cond_ok
+
+    return-object v0
+
+    :cond_ok
+    const/4 v2, 0x0
+
+    aget-object p2, p2, v2
+
+    invoke-virtual {p2}, Lcom/adobe/fre/FREObject;->getAsString()Ljava/lang/String;
+
+    move-result-object p2
+
+    invoke-static {v1, p2}, Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->resolveContentUriToPath(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p2
+
+    if-nez p2, :cond_wrap
+
+    return-object v0
+
+    :cond_wrap
+    invoke-static {p2}, Lcom/adobe/fre/FREObject;->newObject(Ljava/lang/String;)Lcom/adobe/fre/FREObject;
+
+    move-result-object p2
+    :try_end_0
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+
+    return-object p2
+
+    :catch_0
+    :cond_ret_null
+    return-object v0
+.end method"""
+    return header_and_ctor + methods
+
+
+def patch_send_invoke_content_uri_smali(smali_text: str) -> str:
+    """Resolve content:// invoke data to a cache file:// URI before AIR dispatches InvokeEvent."""
+    if "Lcom/adobe/air/AndroidActivityWrapper;" not in smali_text:
+        raise SystemExit("AndroidActivityWrapper class header not found")
+    method = re.search(
+        r"(?ms)^\.method public SendInvokeEvent\(\)V\n"
+        r"(?P<body>.*?)"
+        r"^\.end method$",
+        smali_text,
+    )
+    if not method:
+        raise SystemExit("AndroidActivityWrapper.SendInvokeEvent() not found")
+
+    body = method.group("body")
+    if "Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->resolveContentUriToFileUri(" in body:
+        return smali_text
+
+    target = re.search(
+        r"(?ms)"
+        r"    if-eqz v1, :(?P<null_lbl>\w+)\s+"
+        r"const/4 v2, 0x1\s+"
+        r"goto :(?P<done_lbl>\w+)",
+        body,
+    )
+    if not target:
+        raise SystemExit("SendInvokeEvent() dispatch check not found")
+
+    injection = (
+        "    iget-object v2, p0, Lcom/adobe/air/AndroidActivityWrapper;->m_activity:Landroid/app/Activity;\n\n"
+        "    invoke-static {v2, v1}, Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->"
+        "resolveContentUriToFileUri(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;\n\n"
+        "    move-result-object v1\n\n"
+    )
+    patched_body = body[:target.start()] + injection + body[target.start():]
+    patched_method = ".method public SendInvokeEvent()V\n" + patched_body + ".end method"
+    return smali_text[:method.start()] + patched_method + smali_text[method.end():]
+
 def disassemble(baksmali: pathlib.Path, dex: pathlib.Path, out: pathlib.Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -669,6 +1615,7 @@ def main() -> None:
             raise SystemExit(f"{ACTIVITY_WRAPPER} not found in {dex_patch['entry']}")
         original_activity_wrapper = activity_wrapper.read_text()
         fixed_activity_wrapper = patch_edge_to_edge_smali(original_activity_wrapper)
+        fixed_activity_wrapper = patch_send_invoke_content_uri_smali(fixed_activity_wrapper)
         activity_wrapper.write_text(fixed_activity_wrapper)
         activity_insets = tree / ACTIVITY_WRAPPER_INSETS
         if not activity_insets.is_file():
@@ -688,6 +1635,30 @@ def main() -> None:
         original_orientation_manager = orientation_manager.read_text()
         fixed_orientation_manager = patch_orientation_manager_smali(original_orientation_manager)
         orientation_manager.write_text(fixed_orientation_manager)
+        mail_copy_file = tree / MAIL_COPY_FILE
+        if not mail_copy_file.is_file():
+            raise SystemExit(f"{MAIL_COPY_FILE} not found in {dex_patch['entry']}")
+        original_mail_copy_file = mail_copy_file.read_text()
+        fixed_mail_copy_file = patch_mail_copy_file_smali(original_mail_copy_file)
+        mail_copy_file.write_text(fixed_mail_copy_file)
+        mail_save_file = tree / MAIL_SAVE_FILE
+        if not mail_save_file.is_file():
+            raise SystemExit(f"{MAIL_SAVE_FILE} not found in {dex_patch['entry']}")
+        original_mail_save_file = mail_save_file.read_text()
+        fixed_mail_save_file = patch_mail_save_file_smali(original_mail_save_file)
+        mail_save_file.write_text(fixed_mail_save_file)
+        mail_send_mail = tree / MAIL_SEND_MAIL
+        if not mail_send_mail.is_file():
+            raise SystemExit(f"{MAIL_SEND_MAIL} not found in {dex_patch['entry']}")
+        original_mail_send_mail = mail_send_mail.read_text()
+        fixed_mail_send_mail = patch_mail_send_mail_smali(original_mail_send_mail)
+        mail_send_mail.write_text(fixed_mail_send_mail)
+        resolve_content_uri = tree / RESOLVE_CONTENT_URI
+        if not resolve_content_uri.is_file():
+            raise SystemExit(f"{RESOLVE_CONTENT_URI} not found in {dex_patch['entry']}")
+        original_resolve_content_uri = resolve_content_uri.read_text()
+        fixed_resolve_content_uri = patch_resolve_image_content_uri_smali(original_resolve_content_uri)
+        resolve_content_uri.write_text(fixed_resolve_content_uri)
 
         if (
             fixed_surface == original_text
@@ -697,6 +1668,10 @@ def main() -> None:
             and fixed_activity_insets == original_activity_insets
             and fixed_orientation_bridge == original_orientation_bridge
             and fixed_orientation_manager == original_orientation_manager
+            and fixed_mail_copy_file == original_mail_copy_file
+            and fixed_mail_save_file == original_mail_save_file
+            and fixed_mail_send_mail == original_mail_send_mail
+            and fixed_resolve_content_uri == original_resolve_content_uri
         ):
             fixed_bytes = current_dex
             delta = payload[patch_name]
@@ -720,12 +1695,22 @@ def main() -> None:
                 raise SystemExit("re-assembled DEX still needs the cutout mode fix")
             if patch_edge_to_edge_smali((check_tree / ACTIVITY_WRAPPER).read_text()) != (check_tree / ACTIVITY_WRAPPER).read_text():
                 raise SystemExit("re-assembled DEX still needs the edge-to-edge fix")
+            if patch_send_invoke_content_uri_smali((check_tree / ACTIVITY_WRAPPER).read_text()) != (check_tree / ACTIVITY_WRAPPER).read_text():
+                raise SystemExit("re-assembled DEX still needs the SendInvokeEvent content:// fix")
             if patch_window_insets_panning_smali((check_tree / ACTIVITY_WRAPPER_INSETS).read_text()) != (check_tree / ACTIVITY_WRAPPER_INSETS).read_text():
                 raise SystemExit("re-assembled DEX still needs the window insets panning fix")
             if patch_requested_orientation_smali((check_tree / ORIENTATION_BRIDGE).read_text()) != (check_tree / ORIENTATION_BRIDGE).read_text():
                 raise SystemExit("re-assembled DEX still needs the orientation bridge fix")
             if patch_orientation_manager_smali((check_tree / ORIENTATION_MANAGER).read_text()) != (check_tree / ORIENTATION_MANAGER).read_text():
                 raise SystemExit("re-assembled DEX still needs the orientation manager fix")
+            if patch_mail_copy_file_smali((check_tree / MAIL_COPY_FILE).read_text()) != (check_tree / MAIL_COPY_FILE).read_text():
+                raise SystemExit("re-assembled DEX still needs the FnCopyFile fix")
+            if patch_mail_save_file_smali((check_tree / MAIL_SAVE_FILE).read_text()) != (check_tree / MAIL_SAVE_FILE).read_text():
+                raise SystemExit("re-assembled DEX still needs the FnSaveFile fix")
+            if patch_mail_send_mail_smali((check_tree / MAIL_SEND_MAIL).read_text()) != (check_tree / MAIL_SEND_MAIL).read_text():
+                raise SystemExit("re-assembled DEX still needs the FnSendMail fix")
+            if patch_resolve_image_content_uri_smali((check_tree / RESOLVE_CONTENT_URI).read_text()) != (check_tree / RESOLVE_CONTENT_URI).read_text():
+                raise SystemExit("re-assembled DEX still needs the FnResolveImageContentURI fix")
             intended = {
                 SURFACE_VIEW,
                 FULLSCREEN_RUNNABLE,
@@ -734,6 +1719,10 @@ def main() -> None:
                 ACTIVITY_WRAPPER_INSETS,
                 ORIENTATION_BRIDGE,
                 ORIENTATION_MANAGER,
+                MAIL_COPY_FILE,
+                MAIL_SAVE_FILE,
+                MAIL_SEND_MAIL,
+                RESOLVE_CONTENT_URI,
             }
             changed = [
                 path.relative_to(tree).as_posix()

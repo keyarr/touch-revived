@@ -11,8 +11,13 @@ from patch_bundle_dex import (
     patch_edge_to_edge_smali,
     patch_fullscreen_smali,
     patch_hide_system_ui_smali,
+    patch_mail_copy_file_smali,
+    patch_mail_save_file_smali,
+    patch_mail_send_mail_smali,
     patch_orientation_manager_smali,
     patch_requested_orientation_smali,
+    patch_resolve_image_content_uri_smali,
+    patch_send_invoke_content_uri_smali,
     patch_surface_changed_smali,
     patch_window_insets_panning_smali,
 )
@@ -748,6 +753,145 @@ class PatchBundleDexTest(unittest.TestCase):
         self.assertEqual(cutout_1, patch_cutout_mode_smali(cutout_1, "never"))
         self.assertEqual(edge_1, patch_edge_to_edge_smali(edge_1))
         self.assertEqual(insets_1, patch_window_insets_panning_smali(insets_1))
+
+    def test_patch_mail_temp_dir_smali(self) -> None:
+        copy_snippet = (
+            ".class public Lcom/adobe/ttpixel/extension/mail/FnCopyFile;\n"
+            ".super Ljava/lang/Object;\n\n"
+            ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+            "    .registers 6\n\n"
+            "    const/4 v1, 0x0\n\n"
+            "    invoke-virtual {p1, v1}, Landroid/app/Activity;->getExternalFilesDir(Ljava/lang/String;)Ljava/io/File;\n\n"
+            "    move-result-object p1\n\n"
+            "    return-object v1\n"
+            ".end method\n"
+        )
+        patched_copy = patch_mail_copy_file_smali(copy_snippet)
+        self.assertIn("Landroid/app/Activity;->getCacheDir()Ljava/io/File;", patched_copy)
+        self.assertNotIn("getExternalFilesDir", patched_copy)
+        self.assertEqual(patched_copy, patch_mail_copy_file_smali(patched_copy))
+
+        save_snippet = copy_snippet.replace("FnCopyFile", "FnSaveFile")
+        patched_save = patch_mail_save_file_smali(save_snippet)
+        self.assertIn("Landroid/app/Activity;->getCacheDir()Ljava/io/File;", patched_save)
+        self.assertNotIn("getExternalFilesDir", patched_save)
+        self.assertEqual(patched_save, patch_mail_save_file_smali(patched_save))
+
+        with self.assertRaises(SystemExit):
+            patch_mail_copy_file_smali(".class public Lcom/adobe/ttpixel/extension/mail/FnCopyFile;\n")
+        with self.assertRaises(SystemExit):
+            patch_mail_save_file_smali(
+                ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+                "    .registers 1\n"
+                "    const/4 v0, 0x0\n"
+                "    return-object v0\n"
+                ".end method\n"
+            )
+
+    def test_patch_mail_send_mail_smali(self) -> None:
+        send_snippet = (
+            ".class public Lcom/adobe/ttpixel/extension/mail/FnSendMail;\n"
+            ".super Ljava/lang/Object;\n\n"
+            ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+            "    .registers 15\n\n"
+            "    invoke-static {v9}, Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;\n\n"
+            "    invoke-static {v7, v0}, Landroid/content/Intent;->createChooser(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;\n\n"
+            "    return-object v0\n"
+            ".end method\n"
+        )
+        patched = patch_mail_send_mail_smali(send_snippet)
+        self.assertIn("Lcom/adobe/air/CameraUIProvider;->getUriForFile(", patched)
+        self.assertIn("Landroid/content/Intent;->setClipData(", patched)
+        self.assertIn("Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;", patched)
+        self.assertIn('const-string v8, ".provider"', patched)
+        self.assertEqual(patched, patch_mail_send_mail_smali(patched))
+
+        with self.assertRaises(SystemExit):
+            patch_mail_send_mail_smali(".class public Lcom/adobe/ttpixel/extension/mail/FnSendMail;\n")
+        with self.assertRaises(SystemExit):
+            patch_mail_send_mail_smali(
+                ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+                "    .registers 1\n"
+                "    const/4 v0, 0x0\n"
+                "    return-object v0\n"
+                ".end method\n"
+            )
+
+    def test_patch_resolve_image_content_uri_smali(self) -> None:
+        resolve_snippet = (
+            ".class public final Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;\n"
+            ".super Ljava/lang/Object;\n\n"
+            ".method public constructor <init>()V\n"
+            "    .registers 1\n"
+            "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+            "    return-void\n"
+            ".end method\n\n"
+            ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+            "    .registers 9\n\n"
+            '    const-string v0, "."\n\n'
+            '    const-string v4, "ttpixel-import-"\n\n'
+            '    const-string v0, ".img"\n\n'
+            "    return-object p1\n"
+            ".end method\n"
+        )
+        patched = patch_resolve_image_content_uri_smali(resolve_snippet)
+        self.assertIn("resolveContentUriToPath(", patched)
+        self.assertIn("resolveContentUriToFileUri(", patched)
+        self.assertIn("resolveExtension(", patched)
+        self.assertIn("isPsdxFile(", patched)
+        self.assertIn('".psdx"', patched)
+        self.assertIn('"_display_name"', patched)
+        self.assertEqual(patched, patch_resolve_image_content_uri_smali(patched))
+
+        # Previously-patched smali (without resolveContentUriToFileUri) upgrades cleanly to the same output.
+        legacy_patched = patched.replace("resolveContentUriToFileUri(", "legacyHelper(")
+        self.assertEqual(patched, patch_resolve_image_content_uri_smali(legacy_patched))
+
+        with self.assertRaises(SystemExit):
+            patch_resolve_image_content_uri_smali(".class public final Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;\n")
+        with self.assertRaises(SystemExit):
+            patch_resolve_image_content_uri_smali(
+                ".class public final Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;\n"
+                ".method public call(Lcom/adobe/fre/FREContext;[Lcom/adobe/fre/FREObject;)Lcom/adobe/fre/FREObject;\n"
+                "    .registers 1\n"
+                "    const/4 v0, 0x0\n"
+                "    return-object v0\n"
+                ".end method\n"
+            )
+
+    def test_patch_send_invoke_content_uri_smali(self) -> None:
+        invoke_snippet = (
+            ".class public Lcom/adobe/air/AndroidActivityWrapper;\n"
+            ".super Ljava/lang/Object;\n\n"
+            ".method public SendInvokeEvent()V\n"
+            "    .registers 7\n\n"
+            "    if-eqz v1, :cond_5f\n\n"
+            "    const/4 v2, 0x1\n\n"
+            "    goto :goto_60\n\n"
+            "    :cond_5f\n"
+            "    const/4 v2, 0x0\n\n"
+            "    :goto_60\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        patched = patch_send_invoke_content_uri_smali(invoke_snippet)
+        self.assertIn(
+            "Lcom/adobe/ttpixel/extension/utils/FnResolveImageContentURI;->resolveContentUriToFileUri(",
+            patched,
+        )
+        self.assertIn("iget-object v2, p0, Lcom/adobe/air/AndroidActivityWrapper;->m_activity:Landroid/app/Activity;", patched)
+        self.assertEqual(patched, patch_send_invoke_content_uri_smali(patched))
+
+        with self.assertRaises(SystemExit):
+            patch_send_invoke_content_uri_smali(".class public Lcom/adobe/air/AndroidActivityWrapper;\n")
+        with self.assertRaises(SystemExit):
+            patch_send_invoke_content_uri_smali(
+                ".class public Lcom/adobe/air/AndroidActivityWrapper;\n"
+                ".method public SendInvokeEvent()V\n"
+                "    .registers 2\n"
+                "    return-void\n"
+                ".end method\n"
+            )
 
 
 if __name__ == "__main__":
