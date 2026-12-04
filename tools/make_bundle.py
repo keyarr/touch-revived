@@ -22,10 +22,12 @@ import tempfile
 import zipfile
 
 import bsdiff4
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from encrypt_bundle import encrypt_bytes
 from resource_transforms import apply as transform_resource
 
 SWF_ENTRY = "assets/TTPixel.swf"
+APP_DESCRIPTOR_ENTRY = "assets/META-INF/AIR/application.xml"
 LICENSE_ENTRY = "assets/META-INF/AIR/license.txt"
 LICENSE_BUNDLE_PATH = "license/license.txt"
 RESOURCE_PREFIX = "assets/resource/"
@@ -83,6 +85,63 @@ def is_apk_metadata(name: str) -> bool:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def validate_air_license(
+    license_data: bytes,
+    app_xml: bytes | None,
+    swf_bytes: bytes | None = None,
+) -> dict[str, str] | None:
+    """Validate a Harman AIR LIC3 license against application.xml and the main SWF."""
+    if not license_data.startswith(b"LIC3"):
+        return None
+    try:
+        text = license_data.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise ValueError("AIR license is not valid ASCII") from exc
+    if len(text) <= 24:
+        raise ValueError("AIR license is truncated")
+    try:
+        ciphertext = bytes.fromhex(text[24:])
+    except ValueError as exc:
+        raise ValueError("AIR license ciphertext is not valid hex") from exc
+    if not ciphertext or len(ciphertext) % 16 != 0:
+        raise ValueError("AIR license ciphertext length must be a non-empty multiple of 16 bytes")
+    if app_xml is None:
+        raise ValueError(f"missing {APP_DESCRIPTOR_ENTRY} for LIC3 validation")
+    match = re.search(r"<id>([^<]+)</id>", app_xml.decode("utf-8"))
+    if match is None:
+        raise ValueError(f"missing <id> in {APP_DESCRIPTOR_ENTRY}")
+    app_id = match.group(1)
+
+    salt4 = text[4:8]
+    iv16 = text[8:24].encode("ascii")
+    key = hashlib.sha256((app_id + salt4).encode("utf-8")).digest()
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv16)).decryptor()
+    plaintext = decryptor.update(ciphertext) + decryptor.finalize()
+    try:
+        decoded = plaintext.rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"AIR license failed decryption for application id {app_id}") from exc
+    fields = dict(line.split("=", 1) for line in decoded.strip().splitlines() if "=" in line)
+    if "DevID" not in fields:
+        raise ValueError(f"AIR license failed decryption for application id {app_id}")
+
+    expected_app_desc = sha256(app_xml)
+    actual_app_desc = fields.get("AppDesc")
+    if actual_app_desc != expected_app_desc:
+        raise ValueError(
+            f"AIR license AppDesc mismatch: expected {expected_app_desc}, got {actual_app_desc}"
+        )
+
+    if swf_bytes is not None:
+        expected_swf = sha256(swf_bytes[:4096])
+        actual_swf = fields.get("MainSWF")
+        if actual_swf != expected_swf:
+            raise ValueError(
+                f"AIR license MainSWF mismatch: expected {expected_swf}, got {actual_swf}"
+            )
+    return fields
 
 
 def is_signature(name: str) -> bool:
@@ -168,6 +227,12 @@ def main() -> None:
     if LICENSE_ENTRY not in final:
         raise SystemExit(f"final APK is missing the AIR license: {LICENSE_ENTRY}")
     license_data = final[LICENSE_ENTRY]
+    if APP_DESCRIPTOR_ENTRY in base and APP_DESCRIPTOR_ENTRY in final and base[APP_DESCRIPTOR_ENTRY] != final[APP_DESCRIPTOR_ENTRY]:
+        raise SystemExit(f"application descriptor differs between --base and --final: {APP_DESCRIPTOR_ENTRY}")
+    try:
+        validate_air_license(license_data, final.get(APP_DESCRIPTOR_ENTRY), final[SWF_ENTRY])
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     source_copies = []
     for source_entry, entry in SOURCE_COPIES:

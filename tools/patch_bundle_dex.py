@@ -61,8 +61,18 @@ MAIL_SEND_MAIL = "com/adobe/ttpixel/extension/mail/FnSendMail.smali"
 RESOLVE_CONTENT_URI = "com/adobe/ttpixel/extension/utils/FnResolveImageContentURI.smali"
 SURFACE_CHANGED_MARKER = "->getRootWindowInsets()"
 SCREEN_ORIENTATION_SENSOR_LANDSCAPE = 0x6
+APP_DESCRIPTOR_SHELL_ENTRY = "shell/assets/META-INF/AIR/application.xml"
 API_LEVEL = "34"
 CUTOUT_MODES = ("shortEdges", "never")
+ORIENTATION_MODES = ("auto", "sensor-landscape", "preserve")
+
+
+def bundle_uses_landscape_aspect_ratio(payload: dict[str, bytes]) -> bool:
+    """Return True when the bundled AIR descriptor locks the app to landscape."""
+    data = payload.get(APP_DESCRIPTOR_SHELL_ENTRY)
+    if data is None:
+        return False
+    return "<aspectRatio>landscape</aspectRatio>" in data.decode("utf-8", errors="ignore")
 
 
 def sha256(data: bytes) -> str:
@@ -1548,6 +1558,12 @@ def main() -> None:
         help="cutout mode written into AIRRuntimeCheck; shortEdges (default) draws under the cutout, never avoids it",
     )
     parser.add_argument(
+        "--orientation-mode",
+        choices=ORIENTATION_MODES,
+        default="auto",
+        help="auto (default) applies sensor-landscape only when application.xml has <aspectRatio>landscape</aspectRatio>",
+    )
+    parser.add_argument(
         "--emit-delta",
         type=pathlib.Path,
         default=None,
@@ -1576,6 +1592,12 @@ def main() -> None:
     shell_name = f"shell/{dex_patch['entry']}"
 
     payload = dict((info.filename, data) for info, data in entries)
+    if args.orientation_mode == "sensor-landscape":
+        apply_sensor_landscape = True
+    elif args.orientation_mode == "preserve":
+        apply_sensor_landscape = False
+    else:
+        apply_sensor_landscape = bundle_uses_landscape_aspect_ratio(payload)
     shell_dex = payload[shell_name]
     if sha256(shell_dex) != dex_patch["inputSha256"]:
         raise SystemExit(f"{shell_name} does not match the manifest input hash")
@@ -1627,13 +1649,30 @@ def main() -> None:
         if not orientation_bridge.is_file():
             raise SystemExit(f"{ORIENTATION_BRIDGE} not found in {dex_patch['entry']}")
         original_orientation_bridge = orientation_bridge.read_text()
-        fixed_orientation_bridge = patch_requested_orientation_smali(original_orientation_bridge)
-        orientation_bridge.write_text(fixed_orientation_bridge)
         orientation_manager = tree / ORIENTATION_MANAGER
         if not orientation_manager.is_file():
             raise SystemExit(f"{ORIENTATION_MANAGER} not found in {dex_patch['entry']}")
         original_orientation_manager = orientation_manager.read_text()
-        fixed_orientation_manager = patch_orientation_manager_smali(original_orientation_manager)
+        if apply_sensor_landscape:
+            fixed_orientation_bridge = patch_requested_orientation_smali(original_orientation_bridge)
+            fixed_orientation_manager = patch_orientation_manager_smali(original_orientation_manager)
+        else:
+            sensor_landscape_marker = f"const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}"
+            if sensor_landscape_marker in original_orientation_bridge or sensor_landscape_marker in original_orientation_manager:
+                shell_dex_file = work / f"shell-{dex_patch['entry']}"
+                shell_dex_file.write_bytes(shell_dex)
+                shell_tree = work / "smali-shell"
+                disassemble(baksmali, shell_dex_file, shell_tree)
+                shell_bridge = shell_tree / ORIENTATION_BRIDGE
+                shell_manager = shell_tree / ORIENTATION_MANAGER
+                if not shell_bridge.is_file() or not shell_manager.is_file():
+                    raise SystemExit("orientation classes not found in shell DEX")
+                fixed_orientation_bridge = shell_bridge.read_text()
+                fixed_orientation_manager = shell_manager.read_text()
+            else:
+                fixed_orientation_bridge = original_orientation_bridge
+                fixed_orientation_manager = original_orientation_manager
+        orientation_bridge.write_text(fixed_orientation_bridge)
         orientation_manager.write_text(fixed_orientation_manager)
         mail_copy_file = tree / MAIL_COPY_FILE
         if not mail_copy_file.is_file():
@@ -1699,10 +1738,17 @@ def main() -> None:
                 raise SystemExit("re-assembled DEX still needs the SendInvokeEvent content:// fix")
             if patch_window_insets_panning_smali((check_tree / ACTIVITY_WRAPPER_INSETS).read_text()) != (check_tree / ACTIVITY_WRAPPER_INSETS).read_text():
                 raise SystemExit("re-assembled DEX still needs the window insets panning fix")
-            if patch_requested_orientation_smali((check_tree / ORIENTATION_BRIDGE).read_text()) != (check_tree / ORIENTATION_BRIDGE).read_text():
-                raise SystemExit("re-assembled DEX still needs the orientation bridge fix")
-            if patch_orientation_manager_smali((check_tree / ORIENTATION_MANAGER).read_text()) != (check_tree / ORIENTATION_MANAGER).read_text():
-                raise SystemExit("re-assembled DEX still needs the orientation manager fix")
+            if apply_sensor_landscape:
+                if patch_requested_orientation_smali((check_tree / ORIENTATION_BRIDGE).read_text()) != (check_tree / ORIENTATION_BRIDGE).read_text():
+                    raise SystemExit("re-assembled DEX still needs the orientation bridge fix")
+                if patch_orientation_manager_smali((check_tree / ORIENTATION_MANAGER).read_text()) != (check_tree / ORIENTATION_MANAGER).read_text():
+                    raise SystemExit("re-assembled DEX still needs the orientation manager fix")
+            else:
+                sensor_landscape_marker = f"const/4 p2, 0x{SCREEN_ORIENTATION_SENSOR_LANDSCAPE:x}"
+                if sensor_landscape_marker in (check_tree / ORIENTATION_BRIDGE).read_text():
+                    raise SystemExit("re-assembled DEX still forces sensor-landscape in orientation bridge")
+                if sensor_landscape_marker in (check_tree / ORIENTATION_MANAGER).read_text():
+                    raise SystemExit("re-assembled DEX still forces sensor-landscape in orientation manager")
             if patch_mail_copy_file_smali((check_tree / MAIL_COPY_FILE).read_text()) != (check_tree / MAIL_COPY_FILE).read_text():
                 raise SystemExit("re-assembled DEX still needs the FnCopyFile fix")
             if patch_mail_save_file_smali((check_tree / MAIL_SAVE_FILE).read_text()) != (check_tree / MAIL_SAVE_FILE).read_text():
@@ -1778,7 +1824,12 @@ def main() -> None:
     print(f"  {dex_patch['entry']}: {sha256(current_dex)} -> {sha256(fixed_bytes)}")
     print(f"  {patch_name}: {len(payload[patch_name])} -> {len(delta)} bytes")
     print(f"  manifest output hash updated")
-    print(f"  surfaceChanged, fullscreen, cutout mode, edge-to-edge, HideSystemUI, clearFullScreen, window-insets panning and sensor-landscape orientation fixes: applied in AIR DEX")
+    orientation_note = (
+        " and sensor-landscape orientation fixes"
+        if apply_sensor_landscape
+        else " fixes (portrait orientation preserved)"
+    )
+    print(f"  surfaceChanged, fullscreen, cutout mode, edge-to-edge, HideSystemUI, clearFullScreen, window-insets panning{orientation_note}: applied in AIR DEX")
 
 
 if __name__ == "__main__":

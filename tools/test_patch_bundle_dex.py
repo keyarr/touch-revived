@@ -1,11 +1,16 @@
+import io
 import pathlib
 import re
 import sys
 import unittest
+import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from encrypt_bundle import decrypt_bytes
 from patch_bundle_dex import (
+    APP_DESCRIPTOR_SHELL_ENTRY,
+    bundle_uses_landscape_aspect_ratio,
     patch_clear_fullscreen_smali,
     patch_cutout_mode_smali,
     patch_edge_to_edge_smali,
@@ -892,6 +897,37 @@ class PatchBundleDexTest(unittest.TestCase):
                 "    return-void\n"
                 ".end method\n"
             )
+
+    def test_bundle_uses_landscape_aspect_ratio(self):
+        self.assertTrue(
+            bundle_uses_landscape_aspect_ratio(
+                {APP_DESCRIPTOR_SHELL_ENTRY: b"<application><initialWindow><aspectRatio>landscape</aspectRatio></initialWindow></application>"}
+            )
+        )
+        self.assertFalse(
+            bundle_uses_landscape_aspect_ratio(
+                {APP_DESCRIPTOR_SHELL_ENTRY: b"<application><initialWindow><autoOrients>false</autoOrients></initialWindow></application>"}
+            )
+        )
+        self.assertFalse(bundle_uses_landscape_aspect_ratio({}))
+
+    def test_real_bundles_orientation_aspect_ratio_if_present(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        bundle_137 = root / "app/src/main/assets/bundle.at64"
+        apk_137 = root / "air.com.adobe.pstouchphone_1.3.7-1003007_minAPI14(armeabi-v7a)(240,320,480,560,640dpi)_apkmirror.com.apk"
+        if bundle_137.is_file() and apk_137.is_file():
+            raw = decrypt_bytes(apk_137, bundle_137.read_bytes())
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                payload = {n: zf.read(n) for n in zf.namelist()}
+            self.assertFalse(bundle_uses_landscape_aspect_ratio(payload))
+
+        bundle_177 = root / "app/src/main/assets/bundle-1.7.7.at64"
+        apk_177 = root / "air.com.adobe.pstouch_1.7.7-1007007_minAPI12(armeabi-v7a)(nodpi)_apkmirror.com.apk"
+        if bundle_177.is_file() and apk_177.is_file():
+            raw = decrypt_bytes(apk_177, bundle_177.read_bytes())
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                payload = {n: zf.read(n) for n in zf.namelist()}
+            self.assertTrue(bundle_uses_landscape_aspect_ratio(payload))
 
 
 if __name__ == "__main__":

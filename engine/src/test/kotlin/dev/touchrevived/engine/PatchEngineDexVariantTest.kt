@@ -45,9 +45,9 @@ class PatchEngineDexVariantTest {
     private val specs = mapOf(
         "bundle.at64" to Spec(
             "e6f570a9d885e00ea228e959cfae3b073e7fd317c82ed8dcc839e846d31878ad",
-            "722ff4f612d9ffc14bc9f52f2764cfedbe7fb496b99790e07a392e5b45b50373",
-            "e29a3824b6336bd1290799827fedabf2b261d20959af2e0b9df10d6293a5a40a",
-            "8c184827724bd0c75bd1b110ff7fa664fffe0385772893c7f00edb08d4cb43a0",
+            "26a3a33de01f342e008a0a904dc70f77ba7f9dd5eec90cfbb4a9f9113eaa77c1",
+            "0973a1ba9e58f79afff33ecdf27ea2c7956398f783dc1d1ff147d278a30822c5",
+            "9940770de202cf8edfa94c002101639f77decf072c3e403caf6cb6ac1668a444",
         ),
         "bundle-1.7.7.at64" to Spec(
             "4840abd587ef6e0a7973e4af904535831f096b9cea951e3834b2920d741e55a4",

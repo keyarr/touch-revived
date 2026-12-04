@@ -1,3 +1,4 @@
+import io
 import json
 import hashlib
 import os
@@ -8,7 +9,12 @@ import tempfile
 import unittest
 import zipfile
 
+import bsdiff4
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from encrypt_bundle import decrypt_bytes
 from make_bundle import (
+    APP_DESCRIPTOR_ENTRY,
     LAUNCHER_ICON_SOURCE_COPIES,
     LICENSE_BUNDLE_PATH,
     LICENSE_ENTRY,
@@ -16,6 +22,7 @@ from make_bundle import (
     SUPPORTED_SWF_INPUT_SHA256,
     TRANSFORMED_SWF_SHA256,
     transform_swf,
+    validate_air_license,
 )
 from resource_transforms import apply
 
@@ -23,6 +30,29 @@ from resource_transforms import apply
 def fake_png(width: int, height: int, tag: bytes = b"") -> bytes:
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00" + tag
+
+
+def make_lic3(
+    app_id: str,
+    app_xml: bytes,
+    swf_bytes: bytes,
+    salt: str = "1a2b",
+    iv: str = "0123456789abcdef",
+) -> bytes:
+    payload = "\n".join([
+        "DevID=00000000-0000-0000-0000-000000000000",
+        "UUID=020aed88-bc3a-4d9d-85b0-a7d754b884f5-CAEB-85b0a676d85ec7fb",
+        f"AppDesc={hashlib.sha256(app_xml).hexdigest()}",
+        f"MainSWF={hashlib.sha256(swf_bytes[:4096]).hexdigest()}",
+        "CertSN=",
+        "PackageValidation=always",
+    ]).encode("utf-8")
+    pad_len = (16 - (len(payload) % 16)) % 16
+    padded = payload + (b"\x00" * pad_len)
+    key = hashlib.sha256((app_id + salt).encode("utf-8")).digest()
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv.encode("ascii"))).encryptor()
+    ciphertext = encryptor.update(padded) + encryptor.finalize()
+    return f"LIC3{salt}{iv}{ciphertext.hex()}".encode("ascii")
 
 
 class MakeBundleTest(unittest.TestCase):
@@ -380,6 +410,139 @@ class MakeBundleTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("final APK SWF does not match local transformation", result.stderr)
             self.assertFalse(output.exists())
+
+    def test_validate_air_license_accepts_matching_lic3_and_rejects_mismatches(self):
+        app_id = "org.psccrevived.pstouch"
+        app_xml = f"<application><id>{app_id}</id></application>".encode("utf-8")
+        swf = b"FWS" + b"\x01" * 5000
+        lic3 = make_lic3(app_id, app_xml, swf)
+
+        fields = validate_air_license(lic3, app_xml, swf)
+        self.assertIsNotNone(fields)
+        self.assertEqual(hashlib.sha256(app_xml).hexdigest(), fields["AppDesc"])
+        self.assertEqual(hashlib.sha256(swf[:4096]).hexdigest(), fields["MainSWF"])
+
+        with self.assertRaises(ValueError):
+            validate_air_license(lic3, b"<application><id>org.other.app</id></application>", swf)
+        with self.assertRaises(ValueError):
+            validate_air_license(lic3, app_xml + b" ", swf)
+        with self.assertRaises(ValueError):
+            validate_air_license(lic3, app_xml, b"FWS" + b"\x02" * 5000)
+        with self.assertRaises(ValueError):
+            validate_air_license(lic3, None, swf)
+
+    def test_generator_validates_app_descriptor_and_lic3_consistency(self):
+        app_id = "org.psccrevived.pstouch"
+        app_xml = f"<application><id>{app_id}</id></application>".encode("utf-8")
+        final_swf = b"patched swf"
+        lic3 = make_lic3(app_id, app_xml, final_swf)
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            source, base, final = self.create_inputs(directory, final_swf=final_swf)
+            for apk_path in (base, final):
+                with zipfile.ZipFile(apk_path, "a") as archive:
+                    archive.writestr(APP_DESCRIPTOR_ENTRY, app_xml)
+            with zipfile.ZipFile(final, "r") as zin:
+                entries = {name: zin.read(name) for name in zin.namelist()}
+            entries[LICENSE_ENTRY] = lic3
+            with zipfile.ZipFile(final, "w") as zout:
+                for name, data in entries.items():
+                    zout.writestr(name, data)
+
+            output = directory / "bundle.zip"
+            ok = subprocess.run(
+                [
+                    "python3",
+                    str(pathlib.Path(__file__).resolve().parent / "make_bundle.py"),
+                    "--source", str(source),
+                    "--base", str(base),
+                    "--final", str(final),
+                    "--output", str(output),
+                    "--allow-swf-delta",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, ok.returncode, ok.stderr)
+
+            # Base application.xml differs from final application.xml -> rejected
+            with zipfile.ZipFile(base, "r") as zin:
+                base_entries = {name: zin.read(name) for name in zin.namelist()}
+            base_entries[APP_DESCRIPTOR_ENTRY] = b"<application><id>org.other.id</id></application>"
+            with zipfile.ZipFile(base, "w") as zout:
+                for name, data in base_entries.items():
+                    zout.writestr(name, data)
+            mismatch_base = subprocess.run(
+                [
+                    "python3",
+                    str(pathlib.Path(__file__).resolve().parent / "make_bundle.py"),
+                    "--source", str(source),
+                    "--base", str(base),
+                    "--final", str(final),
+                    "--output", str(directory / "bad1.zip"),
+                    "--allow-swf-delta",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(0, mismatch_base.returncode)
+            self.assertIn("application descriptor differs between --base and --final", mismatch_base.stderr)
+
+            # Matching base/final application.xml but stale LIC3 for different SWF -> rejected
+            with zipfile.ZipFile(base, "w") as zout:
+                for name, data in base_entries.items():
+                    zout.writestr(name, app_xml if name == APP_DESCRIPTOR_ENTRY else data)
+            entries[LICENSE_ENTRY] = make_lic3(app_id, app_xml, b"different swf")
+            with zipfile.ZipFile(final, "w") as zout:
+                for name, data in entries.items():
+                    zout.writestr(name, data)
+            mismatch_lic = subprocess.run(
+                [
+                    "python3",
+                    str(pathlib.Path(__file__).resolve().parent / "make_bundle.py"),
+                    "--source", str(source),
+                    "--base", str(base),
+                    "--final", str(final),
+                    "--output", str(directory / "bad2.zip"),
+                    "--allow-swf-delta",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(0, mismatch_lic.returncode)
+            self.assertIn("AIR license MainSWF mismatch", mismatch_lic.stderr)
+
+    def test_real_bundles_air_licenses_if_present(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        bundle_137 = root / "app/src/main/assets/bundle.at64"
+        apk_137 = root / "air.com.adobe.pstouchphone_1.3.7-1003007_minAPI14(armeabi-v7a)(240,320,480,560,640dpi)_apkmirror.com.apk"
+        if bundle_137.is_file() and apk_137.is_file():
+            raw_zip = decrypt_bytes(apk_137, bundle_137.read_bytes())
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                manifest = json.loads(zf.read("manifest.json"))
+                app_xml = zf.read(f"shell/{APP_DESCRIPTOR_ENTRY}")
+                lic_bytes = zf.read(manifest["airLicense"]["bundlePath"])
+            fields = validate_air_license(lic_bytes, app_xml)
+            self.assertIsNotNone(fields)
+            self.assertEqual(
+                "c8b43280003585cf530f7fa75914bf6cb9be1eea471d07602bac65f1b1b445e9",
+                fields["MainSWF"],
+            )
+
+        bundle_177 = root / "app/src/main/assets/bundle-1.7.7.at64"
+        apk_177 = root / "air.com.adobe.pstouch_1.7.7-1007007_minAPI12(armeabi-v7a)(nodpi)_apkmirror.com.apk"
+        if bundle_177.is_file() and apk_177.is_file():
+            raw_zip = decrypt_bytes(apk_177, bundle_177.read_bytes())
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                manifest = json.loads(zf.read("manifest.json"))
+                app_xml = zf.read(f"shell/{APP_DESCRIPTOR_ENTRY}")
+                with zipfile.ZipFile(apk_177) as src_zf:
+                    source_swf = src_zf.read(manifest["source"]["swfEntry"])
+                base_swf = bsdiff4.patch(source_swf, zf.read(manifest["swf"]["patch"]))
+                self.assertIsNotNone(validate_air_license(zf.read(manifest["airLicense"]["bundlePath"]), app_xml, base_swf))
+                for mod_lic in manifest.get("airLicenses", {}).values():
+                    self.assertIsNotNone(validate_air_license(zf.read(mod_lic["bundlePath"]), app_xml))
 
 
 if __name__ == "__main__":
